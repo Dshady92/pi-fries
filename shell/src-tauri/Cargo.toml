@@ -1,0 +1,22 @@
+[package]
+name = "pi-desk"
+version = "0.1.0"
+edition = "2021"
+description = "pi-desk 桌面壳（Tauri 2，系统 WebView）"
+
+[lib]
+name = "pi_desk_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png", "custom-protocol"] }
+tauri-plugin-single-instance = "2"
+serde_json = "1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true

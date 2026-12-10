@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>Fries</title>
+<style>
+  html,body{margin:0;height:100%;background:#000;color:#a3abb8;font:13px/1.6 "Segoe UI","Microsoft YaHei",sans-serif}
+  .box{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px}
+  .dot{width:8px;height:8px;border-radius:50%;background:#3b82f6;animation:b 1s infinite alternate}
+  @keyframes b{from{opacity:.25}to{opacity:1}}
+  .err{color:#f87171;max-width:560px;text-align:center;white-space:pre-wrap}
+</style>
+</head>
+<body>
+<div class="box">
+  <div class="dot" id="dot"></div>
+  <div id="msg">正在启动 Fries…</div>
+</div>
+<script>
+  // 壳在 host 起不来时调用
+  window.__piDeskError = function (e) {
+    document.getElementById("dot").style.display = "none";
+    var m = document.getElementById("msg");
+    m.className = "err";
+    m.textContent = "启动失败：" + e;
+  };
+</script>
+</body>
+</html>

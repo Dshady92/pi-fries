@@ -1,0 +1,636 @@
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  Activity,
+  ArrowDown,
+  ArrowRight,
+  ArrowUp,
+  Clock,
+  FileDiff,
+  Folder,
+  FolderPlus,
+  Info,
+  Loader2,
+  MessagesSquare,
+  PanelLeft,
+  PanelLeftClose,
+  Settings,
+  Sparkles,
+  SquarePen,
+  Terminal,
+  Users,
+} from "lucide-react";
+import { useStore } from "./store";
+import { useSide } from "./sidestore";
+import { useTeamStore } from "./teamstore";
+import { useSettings } from "./settings";
+import { wsUrl } from "./api";
+import { displayCwd, projectName, relTime } from "./lib/format";
+import { Sidebar } from "./components/Sidebar";
+import { AddProjectModal } from "./components/AddProjectModal";
+import { SettingsModal } from "./components/SettingsModal";
+import { PairApprovalPopups, PairScreen } from "./components/PairScreen";
+import { SideResizer } from "./components/Resizers";
+import { MessageList } from "./components/Messages";
+import { ChatMinimap } from "./components/ChatMinimap";
+import { Composer } from "./components/Composer";
+import { PrismAuraCanvas } from "./components/PrismAuraCanvas";
+import { InfoPanel } from "./components/InfoPanel";
+import { FileViewer } from "./components/FileViewer";
+import { SidePanel } from "./components/SidePanel";
+import { TeamsWorkbench } from "./components/TeamsWorkbench";
+import { Toasts, UiDialogs } from "./components/UiDialogs";
+
+export default function App() {
+  const loadAll = useStore((s) => s.loadAll);
+  const refreshSessions = useStore((s) => s.refreshSessions);
+  const handleEvent = useStore((s) => s.handleEvent);
+  const sessions = useStore((s) => s.sessions);
+  const archived = useStore((s) => s.archived);
+  const openSession = useStore((s) => s.openSession);
+  const startNewSession = useStore((s) => s.startNewSession);
+  const current = useStore((s) => s.current);
+  const messages = useStore((s) => s.messages);
+  const total = useStore((s) => s.total);
+  const historyStart = useStore((s) => s.historyStart);
+  const loadingOlder = useStore((s) => s.loadingOlder);
+  const loadOlder = useStore((s) => s.loadOlder);
+  const opening = useStore((s) => s.opening);
+  const error = useStore((s) => s.error);
+  const running = useStore((s) => s.running);
+  const pending = useStore((s) => s.pending);
+  const liveTools = useStore((s) => s.liveTools);
+  const infoOpen = useStore((s) => s.infoOpen);
+  const infoTab = useStore((s) => s.infoTab);
+  const setInfoOpen = useStore((s) => s.setInfoOpen);
+  const openInfoTab = useStore((s) => s.openInfoTab);
+  const traces = useStore((s) => s.traces);
+  const hasRunningTrace = useMemo(() => traces.some((t) => t.status === "running"), [traces]);
+  const teams = useTeamStore((s) => s.teams);
+  const teamWorkbenchOpen = useTeamStore((s) => s.workbenchOpen);
+  const setTeamWorkbenchOpen = useTeamStore((s) => s.setWorkbenchOpen);
+  const loadTeams = useTeamStore((s) => s.loadTeams);
+  const runningTeamCount = useMemo(
+    () => teams.filter((t) => t.runningCount > 0 || t.state === "review_pending").length,
+    [teams],
+  );
+  const needPair = useStore((s) => s.needPair);
+  const authVersion = useStore((s) => s.authVersion);
+  const sideOpen = useSide((s) => s.open);
+  const setSideOpen = useSide((s) => s.setOpen);
+  const showMinimap = useSettings((s) => s.settings.showMinimap);
+  const setSettingsOpen = useSettings((s) => s.setOpen);
+  const scroller = useRef<HTMLDivElement>(null);
+  // 用户往上翻时不要强行拉回底部
+  const stick = useRef(true);
+  const [away, setAway] = useState(false);
+  const [addProjOpen, setAddProjOpen] = useState(false);
+  // 响应式侧栏：手机端（≤860px）默认隐藏为抽屉，桌面端默认展开并记忆折叠状态
+  const [isMobile, setIsMobile] = useState(() =>
+    typeof window !== "undefined" ? window.matchMedia("(max-width: 860px)").matches : false
+  );
+  const [desktopSideOpen, setDesktopSideOpen] = useState(() => localStorage.getItem("pd-sidebar-open") !== "0");
+  const [mobileSideOpen, setMobileSideOpen] = useState(false);
+  const sidebarOpen = isMobile ? mobileSideOpen : desktopSideOpen;
+  const swipeRef = useRef<{ x: number; y: number } | null>(null);
+
+  useEffect(() => {
+    const mq = window.matchMedia("(max-width: 860px)");
+    const sync = () => {
+      setIsMobile(mq.matches);
+      if (!mq.matches) setMobileSideOpen(false);
+    };
+    sync();
+    mq.addEventListener("change", sync);
+    return () => mq.removeEventListener("change", sync);
+  }, []);
+
+  const toggleSidebar = useCallback(() => {
+    if (isMobile) {
+      setMobileSideOpen((v) => !v);
+    } else {
+      setDesktopSideOpen((v) => {
+        const next = !v;
+        localStorage.setItem("pd-sidebar-open", next ? "1" : "0");
+        return next;
+      });
+    }
+  }, [isMobile]);
+
+  // 向上加载更早消息前记下滚动高度，DOM 提交后精确补回 scrollTop，做到零抖动
+  const anchorRef = useRef<{ height: number; top: number; prevStart: number } | null>(null);
+  const autoCooldownRef = useRef(0);
+
+  const triggerLoadOlder = useCallback(
+    async (limit = 80) => {
+      const el = scroller.current;
+      if (!el || loadingOlder || historyStart <= 0) return;
+      anchorRef.current = { height: el.scrollHeight, top: el.scrollTop, prevStart: historyStart };
+      const added = await loadOlder(limit);
+      if (!added) anchorRef.current = null;
+    },
+    [loadingOlder, historyStart, loadOlder]
+  );
+
+  const recentSessions = useMemo(() => {
+    return sessions
+      .filter((s) => !archived.has(s.file.toLowerCase()))
+      .slice()
+      .sort((a, b) => b.mtime_ms - a.mtime_ms)
+      .slice(0, 4);
+  }, [sessions, archived]);
+
+  useEffect(() => {
+    loadAll();
+    void loadTeams();
+    const t = setInterval(refreshSessions, 20_000);
+    return () => clearInterval(t);
+  }, [loadAll, loadTeams, refreshSessions]);
+
+  // 全局快捷键：Ctrl+, 设置 / Ctrl+Alt+A 外观 / Ctrl+B 切换侧栏 / Esc 收起手机端抽屉
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key === ",") {
+        e.preventDefault();
+        setSettingsOpen(!useSettings.getState().open);
+      } else if ((e.ctrlKey || e.metaKey) && e.altKey && !e.shiftKey && e.key.toLowerCase() === "a") {
+        e.preventDefault();
+        setSettingsOpen(true);
+      } else if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "b") {
+        e.preventDefault();
+        toggleSidebar();
+      } else if (e.key === "Escape" && mobileSideOpen) {
+        setMobileSideOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [setSettingsOpen, toggleSidebar, mobileSideOpen]);
+
+  // 实时事件：主会话和侧聊各自按 file 认领（未配对时不连接 WS）
+  useEffect(() => {
+    if (needPair) return;
+    let ws: WebSocket | null = null;
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const connect = () => {
+      ws = new WebSocket(wsUrl());
+      ws.onmessage = (e) => {
+        let ev;
+        try {
+          ev = JSON.parse(e.data);
+        } catch {
+          return;
+        }
+        handleEvent(ev);
+        useSide.getState().handleEvent(ev);
+        useTeamStore.getState().handleWsEvent(ev);
+      };
+      ws.onclose = () => {
+        if (!stopped) timer = setTimeout(connect, 2000);
+      };
+    };
+    connect();
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+      ws?.close();
+    };
+  }, [handleEvent, needPair, authVersion]);
+
+  // 切换会话时回到底部
+  useLayoutEffect(() => {
+    stick.current = true;
+    anchorRef.current = null;
+    setAway(false);
+  }, [current?.file]);
+
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (!el) return;
+    if (anchorRef.current && historyStart < anchorRef.current.prevStart) {
+      const { height, top } = anchorRef.current;
+      anchorRef.current = null;
+      const delta = el.scrollHeight - height;
+      if (delta > 0) {
+        el.scrollTop = top + delta;
+        return;
+      }
+    }
+    if (stick.current && !anchorRef.current) el.scrollTop = el.scrollHeight;
+  }, [current?.file, messages, historyStart, pending, liveTools]);
+
+  if (needPair) {
+    return (
+      <>
+        <PairScreen />
+        <Toasts />
+      </>
+    );
+  }
+
+  return (
+    <div
+      className="app-shell flex h-full"
+      onTouchStart={(e) => {
+        if (!isMobile || e.touches.length !== 1) return;
+        const t = e.touches[0];
+        swipeRef.current = { x: t.clientX, y: t.clientY };
+      }}
+      onTouchEnd={(e) => {
+        if (!isMobile || !swipeRef.current || e.changedTouches.length !== 1) return;
+        const t = e.changedTouches[0];
+        const dx = t.clientX - swipeRef.current.x;
+        const dy = Math.abs(t.clientY - swipeRef.current.y);
+        const startX = swipeRef.current.x;
+        swipeRef.current = null;
+        if (dy > 60) return;
+        if (!mobileSideOpen && startX < 32 && dx > 54) setMobileSideOpen(true);
+        else if (mobileSideOpen && dx < -54) setMobileSideOpen(false);
+      }}
+    >
+      {isMobile && mobileSideOpen && (
+        <div
+          className="drawer-backdrop"
+          aria-hidden
+          onClick={() => setMobileSideOpen(false)}
+        />
+      )}
+      <Sidebar
+        open={sidebarOpen}
+        mobile={isMobile}
+        onClose={() => (isMobile ? setMobileSideOpen(false) : setDesktopSideOpen(false))}
+        onAddProject={() => setAddProjOpen(true)}
+      />
+      {!isMobile && sidebarOpen && <SideResizer />}
+      <main className="flex-1 min-w-0 flex flex-col">
+        <header className="app-header h-12 shrink-0 border-b border-line flex items-center gap-2.5 px-3 sm:px-4">
+          <button
+            type="button"
+            className={"icon-btn sidebar-toggle-btn" + (isMobile && mobileSideOpen ? " on" : "")}
+            title={sidebarOpen ? "隐藏左侧栏 (Ctrl+B)" : "展开左侧栏 (Ctrl+B)"}
+            aria-label={sidebarOpen ? "隐藏左侧栏" : "展开左侧栏"}
+            aria-expanded={sidebarOpen}
+            onClick={toggleSidebar}
+          >
+            {sidebarOpen ? <PanelLeftClose size={16} /> : <PanelLeft size={16} />}
+          </button>
+          <div className="header-brand">
+            <span className="header-logo" aria-hidden>
+              <Terminal size={12} />
+            </span>
+            <div className="truncate font-medium text-[13.5px]">
+              {current ? current.title || "(无标题)" : "Fries"}
+            </div>
+          </div>
+          {current && (
+            <div className="header-cwd-pill" title={displayCwd(current.cwd)}>
+              <Folder size={11} className="shrink-0 text-blue-400/80" />
+              <span className="truncate">{displayCwd(current.cwd)}</span>
+            </div>
+          )}
+          {current && running && (
+            <span className="header-live-pill">
+              <span className="eq-bars" aria-hidden>
+                <i />
+                <i />
+                <i />
+              </span>
+              运行中
+            </span>
+          )}
+          <div className="flex-1" />
+          {current && (
+            <div className="flex items-center gap-1">
+              <button
+                data-act="new"
+                className="icon-btn"
+                title={`在 ${projectName(current.cwd)} 新建会话`}
+                onClick={() => startNewSession(current.cwd)}
+              >
+                <SquarePen size={14} />
+              </button>
+              {!current._draft && (
+                <button
+                  data-act="side"
+                  className={"icon-btn" + (sideOpen ? " on" : "")}
+                  title="并行侧聊"
+                  onClick={() => {
+                    const next = !sideOpen;
+                    if (isMobile && next) setInfoOpen(false);
+                    setSideOpen(next);
+                  }}
+                >
+                  <MessagesSquare size={15} />
+                </button>
+              )}
+              <button
+                data-act="diff"
+                className={"icon-btn" + (infoOpen && infoTab === "diff" ? " on" : "")}
+                title="代码改动 Diff 审阅"
+                onClick={() => {
+                  if (isMobile) setSideOpen(false);
+                  openInfoTab("diff");
+                }}
+              >
+                <FileDiff size={15} />
+              </button>
+              <button
+                data-act="activity"
+                className={"icon-btn relative" + (infoOpen && infoTab === "activity" ? " on" : "")}
+                title="活动与请求追踪"
+                onClick={() => {
+                  if (isMobile) setSideOpen(false);
+                  openInfoTab("activity");
+                }}
+              >
+                <Activity size={15} />
+                {hasRunningTrace && <span className="wb-hdr-dot" />}
+              </button>
+              <button
+                data-act="info"
+                className={"icon-btn" + (infoOpen && infoTab === "info" ? " on" : "")}
+                title="会话信息"
+                onClick={() => {
+                  if (isMobile) setSideOpen(false);
+                  openInfoTab("info");
+                }}
+              >
+                <Info size={15} />
+              </button>
+            </div>
+          )}
+          <button
+            type="button"
+            className={"icon-btn relative" + (teamWorkbenchOpen ? " on" : "")}
+            title="多 Agent 协作工作台 (AGY + Pi)"
+            onClick={() => setTeamWorkbenchOpen(!teamWorkbenchOpen)}
+          >
+            <Users size={15} />
+            {runningTeamCount > 0 && <span className="wb-hdr-dot" />}
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            title="偏好设置 (Ctrl+,)"
+            onClick={() => setSettingsOpen(true)}
+          >
+            <Settings size={15} />
+          </button>
+        </header>
+        <div className="flex-1 min-h-0 flex">
+          <div className={"chat-stage flex-1 min-w-0 flex flex-col" + (running ? " is-running" : "")}>
+            <PrismAuraCanvas />
+            <div className="chat-scroll-area">
+              {showMinimap && current && !opening && !current._draft && (
+                <ChatMinimap
+                  messages={messages}
+                  baseOffset={historyStart}
+                  running={running}
+                  scroller={scroller}
+                  onJump={(isLast) => {
+                    stick.current = isLast;
+                    if (!isLast) setAway(true);
+                  }}
+                />
+              )}
+              <div
+                ref={scroller}
+                className="flex-1 min-h-0 overflow-y-auto"
+                onScroll={(e) => {
+                  const el = e.currentTarget;
+                  const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+                  stick.current = nearBottom;
+                  setAway(!nearBottom && el.scrollHeight > el.clientHeight + 80);
+                  if (
+                    current &&
+                    !opening &&
+                    historyStart > 0 &&
+                    !loadingOlder &&
+                    el.scrollTop < 48 &&
+                    el.scrollHeight > el.clientHeight + 80 &&
+                    Date.now() - autoCooldownRef.current > 450
+                  ) {
+                    autoCooldownRef.current = Date.now();
+                    triggerLoadOlder(80);
+                  }
+                }}
+              >
+              {error && (
+                <div className="chat-col">
+                  <div className="err-bubble">{error}</div>
+                </div>
+              )}
+              {!current && (
+                <div className="empty-hero">
+                  <div className="empty-aura" aria-hidden />
+                  <div className="empty-orb-wrap">
+                    <div className="empty-ring" aria-hidden />
+                    <div className="empty-orb">
+                      <Terminal size={24} />
+                    </div>
+                  </div>
+                  <div className="empty-title">准备就绪 · Fries</div>
+                  <div className="empty-sub">
+                    从左侧选择一个已有会话继续对话，或直接从下方快速恢复近期工作区，随时查看文件差异与并行侧聊。
+                  </div>
+                  {recentSessions.length > 0 && (
+                    <div className="hero-recent">
+                      <div className="hero-recent-label">
+                        <Clock size={11} />
+                        <span>最近活跃会话</span>
+                      </div>
+                      <div className="hero-grid">
+                        {recentSessions.map((s) => (
+                          <button
+                            key={s.file}
+                            type="button"
+                            className="hero-card"
+                            onClick={() => openSession(s)}
+                            onMouseMove={(e) => {
+                              const r = e.currentTarget.getBoundingClientRect();
+                              e.currentTarget.style.setProperty("--mx", e.clientX - r.left + "px");
+                              e.currentTarget.style.setProperty("--my", e.clientY - r.top + "px");
+                            }}
+                          >
+                            <div className="hero-card-title">{s.title || "(无标题)"}</div>
+                            <div className="hero-card-meta">
+                              <span className="hero-card-proj">
+                                <Folder size={10} className="shrink-0 text-blue-400/80" />
+                                <span className="truncate">{projectName(s.cwd)}</span>
+                              </span>
+                              <span>{relTime(s.mtime_ms)}</span>
+                              {s.running && (
+                                <span className="inline-flex items-center gap-1 text-emerald-400">
+                                  <span className="eq-bars" aria-hidden>
+                                    <i />
+                                    <i />
+                                    <i />
+                                  </span>
+                                </span>
+                              )}
+                              <ArrowRight size={13} className="hero-card-arrow" />
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  <div className="hero-chips">
+                    {isMobile && (
+                      <button
+                        type="button"
+                        className="hero-chip hero-chip-btn"
+                        onClick={() => setMobileSideOpen(true)}
+                      >
+                        <PanelLeft size={12} style={{ color: "var(--color-accent)" }} />
+                        <span>打开会话列表</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="hero-chip hero-chip-btn"
+                      onClick={() => setAddProjOpen(true)}
+                    >
+                      <FolderPlus size={12} className="text-blue-400" />
+                      <span>新增项目文件夹</span>
+                    </button>
+                    <span className="hero-chip">
+                      <Sparkles size={11} className="text-blue-400" />
+                      <span><kbd>/</kbd> 唤起斜杠命令</span>
+                    </span>
+                    <span className="hero-chip">
+                      <MessagesSquare size={11} className="text-indigo-400" />
+                      <span>独立并行侧聊</span>
+                    </span>
+                    <span className="hero-chip">
+                      <Folder size={11} className="text-sky-400" />
+                      <span>实时 Git 差异预览</span>
+                    </span>
+                  </div>
+                </div>
+              )}
+              {current && opening && (
+                <div className="chat-col skel-stack" aria-label="加载中">
+                  <div className="skel skel-u" />
+                  <div className="skel skel-a" />
+                  <div className="skel skel-u" />
+                  <div className="skel skel-a short" />
+                </div>
+              )}
+              {current && !opening && current._draft && messages.length === 0 && !running && (
+                <div className="empty-hero">
+                  <div className="empty-aura" aria-hidden />
+                  <div className="empty-orb-wrap">
+                    <div className="empty-ring" aria-hidden />
+                    <div className="empty-orb">
+                      <Sparkles size={23} />
+                    </div>
+                  </div>
+                  <div className="empty-title">在 {projectName(current.cwd)} 开始新会话</div>
+                  <div className="header-cwd-pill max-w-[440px]" title={displayCwd(current.cwd)}>
+                    <Folder size={11} className="shrink-0 text-blue-400/80" />
+                    <span className="truncate">{displayCwd(current.cwd)}</span>
+                  </div>
+                  <div className="empty-sub">
+                    直接输入你的第一条消息即可创建会话并开始对话；左下角可预先切换模型与思考档位，左侧文件树已同步切换到该项目目录。
+                  </div>
+                </div>
+              )}
+              {current && !opening && !(current._draft && messages.length === 0 && !running) && (
+                <>
+                  {historyStart > 0 ? (
+                    <div className="history-banner">
+                      <span className="history-info">
+                        已显示 {messages.length.toLocaleString("en-US")} / 共 {total.toLocaleString("en-US")} 条（上方还有{" "}
+                        {historyStart.toLocaleString("en-US")} 条）
+                      </span>
+                      <div className="history-acts">
+                        <button
+                          type="button"
+                          className="history-btn primary"
+                          disabled={loadingOlder}
+                          onClick={() => triggerLoadOlder(80)}
+                        >
+                          {loadingOlder ? (
+                            <>
+                              <Loader2 size={12} className="spin" />
+                              <span>正在加载…</span>
+                            </>
+                          ) : (
+                            <>
+                              <ArrowUp size={12} />
+                              <span>向上加载 80 条</span>
+                            </>
+                          )}
+                        </button>
+                        {historyStart > 80 && !loadingOlder && (
+                          <button
+                            type="button"
+                            className="history-btn"
+                            onClick={() => triggerLoadOlder(240)}
+                          >
+                            +240 条
+                          </button>
+                        )}
+                        {historyStart > 320 && !loadingOlder && (
+                          <button
+                            type="button"
+                            className="history-btn"
+                            onClick={() => triggerLoadOlder(500)}
+                          >
+                            +500 条
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ) : total > 80 ? (
+                    <div className="history-end">
+                      已到达会话最早处 · 共 {total.toLocaleString("en-US")} 条
+                    </div>
+                  ) : null}
+                  <MessageList
+                    messages={messages}
+                    baseOffset={historyStart}
+                    live={running}
+                    liveTools={liveTools}
+                    pending={pending}
+                  />
+                </>
+              )}
+              </div>
+            </div>
+            <div className="relative">
+              {current && !opening && away && (
+                <button
+                  className="scroll-bottom-btn"
+                  title="回到底部"
+                  onClick={() => {
+                    const el = scroller.current;
+                    if (!el) return;
+                    stick.current = true;
+                    setAway(false);
+                    el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+                  }}
+                >
+                  {running && <span className="live-pip" />}
+                  <ArrowDown size={13} />
+                  <span>{running ? "查看最新输出" : "回到底部"}</span>
+                </button>
+              )}
+              <UiDialogs />
+              <Composer />
+            </div>
+          </div>
+          <FileViewer />
+          <InfoPanel />
+          <SidePanel />
+        </div>
+      </main>
+      <Toasts />
+      <PairApprovalPopups />
+      <AddProjectModal open={addProjOpen} onClose={() => setAddProjOpen(false)} />
+      <SettingsModal />
+      <TeamsWorkbench />
+    </div>
+  );
+}

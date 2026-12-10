@@ -1,0 +1,17 @@
+{
+  "name": "Fries",
+  "short_name": "Fries",
+  "description": "Multi-CLI coding agent workspace",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#161b26",
+  "theme_color": "#161b26",
+  "icons": [
+    {
+      "src": "/icon.png",
+      "sizes": "256x256",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
