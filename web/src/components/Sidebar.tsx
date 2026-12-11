@@ -5,6 +5,7 @@ import {
   ChevronRight,
   FolderKanban,
   FolderPlus,
+  GitBranchPlus,
   Loader2,
   Pencil,
   Plus,
@@ -17,6 +18,7 @@ import { useStore } from "../store";
 import { useSettings } from "../settings";
 import { FilesPanel } from "./FilesPanel";
 import { FilesSplitter } from "./Resizers";
+import { AttentionInbox } from "./AttentionInbox";
 import type { SessionSummary } from "../types";
 import { displayCwd, projectKey, projectName, relTime } from "../lib/format";
 
@@ -155,6 +157,7 @@ export function Sidebar({
         )}
       </div>
       <div className="flex-1 min-h-0 overflow-y-auto px-1.5 pb-3">
+        <AttentionInbox onPick={dismissIfMobile} />
         {loading && sessions.length === 0 && (
           <div className="px-3 py-3 text-fg-3 flex items-center gap-2 text-xs">
             <Loader2 size={13} className="spin text-blue-400" />
@@ -186,6 +189,18 @@ export function Sidebar({
                   <span className="cnt">{g.items.length}</span>
                 </button>
                 <div className="pgroup-acts">
+                  <button
+                    type="button"
+                    className="pgroup-act"
+                    title={`在 ${projectName(g.cwd)} 的独立 Git Worktree 中新建隔离会话`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      startNewSession(g.cwd, { worktree: true });
+                      dismissIfMobile();
+                    }}
+                  >
+                    <GitBranchPlus size={12} />
+                  </button>
                   <button
                     type="button"
                     className="pgroup-act"
@@ -304,6 +319,7 @@ function SessionRow({
 }) {
   const active = useStore((st) => !st.current?._draft && st.current?.file === s.file);
   const done = useStore((st) => st.done.has(s.file.toLowerCase()));
+  const waitingApproval = useStore((st) => st.uiReqs.some((r) => r.file === s.file.toLowerCase()));
   const openSession = useStore((st) => st.openSession);
   const toggleArchive = useStore((st) => st.toggleArchive);
   const renameSession = useStore((st) => st.renameSession);
@@ -347,7 +363,13 @@ function SessionRow({
         onPick?.();
       }}
     >
-      {s.running ? <i className="sdot run" /> : done ? <i className="sdot done" /> : null}
+      {waitingApproval ? (
+        <i className="sdot wait" title="正在等待你确认" />
+      ) : s.running ? (
+        <i className="sdot run" />
+      ) : done ? (
+        <i className="sdot done" />
+      ) : null}
       {bShort && <span className={"srow-backend b-" + bCls}>{bShort}</span>}
       {editing ? (
         <input

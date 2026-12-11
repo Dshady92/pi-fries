@@ -13,6 +13,40 @@ export interface SessionSummary {
   parent_session?: string;
   /** 本地新建但尚未发出第一条消息的草稿会话 */
   _draft?: boolean;
+  /** 草稿会话是否启用独立 Git Worktree 隔离 */
+  _worktree?: boolean;
+  /** 草稿会话可选的隔离 Worktree 名称/分支后缀 */
+  _worktreeName?: string;
+}
+
+export interface WorktreeEntry {
+  path: string;
+  branch: string;
+  head: string;
+  detached: boolean;
+  main: boolean;
+  managed: boolean;
+  dirtyCount: number;
+  ahead: number;
+  behind: number;
+}
+
+export interface WorktreeListResult {
+  repo: boolean;
+  mainRoot: string;
+  mainBranch: string;
+  worktrees: WorktreeEntry[];
+}
+
+export interface CreateWorktreeResult {
+  ok?: boolean;
+  worktree: WorktreeEntry;
+  mainRoot: string;
+  mainBranch: string;
+  copiedFiles: string[];
+  setupRan: boolean;
+  setupOutput?: string | null;
+  setupError?: string | null;
 }
 
 export interface BackendCapabilities {
@@ -119,6 +153,7 @@ export interface UiReq {
   options?: string[];
   placeholder?: string;
   prefill?: string;
+  createdAt?: number;
 }
 
 export interface Toast {
@@ -158,6 +193,8 @@ export interface TeamMember {
   finishedAt?: number | null;
   lastSummary?: string | null;
   workspaceMode?: string | null;
+  cwd?: string | null;
+  worktreeBranch?: string | null;
   nativeConversationId?: string | null;
 }
 

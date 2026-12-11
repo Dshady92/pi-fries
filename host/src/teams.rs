@@ -49,9 +49,15 @@ pub struct TeamMember {
     pub finished_at: Option<u64>,
     #[serde(default)]
     pub last_summary: Option<String>,
-    /// 供 AGY 原生 swarm 展示（如 workspace_mode / conversation_id）
+    /// 工作区模式："inherit"（共享主目录）| "worktree"（自动隔离 Git Worktree）| AGY 原生模式
     #[serde(default)]
     pub workspace_mode: Option<String>,
+    /// 该成员实际运行的独立工作目录（开启 worktree 隔离后指向独立 worktree 路径）
+    #[serde(default)]
+    pub cwd: Option<String>,
+    /// 该成员对应的隔离 Worktree 分支名
+    #[serde(default)]
+    pub worktree_branch: Option<String>,
     #[serde(default)]
     pub native_conversation_id: Option<String>,
 }
@@ -182,6 +188,8 @@ pub struct CreateMemberInput {
     pub model: Option<TeamModelRef>,
     #[serde(default)]
     pub prompt: String,
+    #[serde(default)]
+    pub workspace_mode: Option<String>,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -214,6 +222,9 @@ pub struct CreateTeamInput {
     pub tasks: Vec<CreateTaskInput>,
     #[serde(default)]
     pub auto_launch: bool,
+    /// 一键为所有成员开启独立 Git Worktree 隔离
+    #[serde(default)]
+    pub isolate_worktrees: bool,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -405,6 +416,18 @@ pub fn create_fries_team(input: CreateTeamInput) -> Result<TeamRecord, String> {
             .id
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| format!("m-{}", idx + 1));
+        let ws_mode = m
+            .workspace_mode
+            .as_deref()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| matches!(s.as_str(), "worktree" | "inherit"))
+            .or_else(|| {
+                if input.isolate_worktrees {
+                    Some("worktree".into())
+                } else {
+                    None
+                }
+            });
         members.push(TeamMember {
             id: mid,
             name: mname.to_string(),
@@ -426,7 +449,9 @@ pub fn create_fries_team(input: CreateTeamInput) -> Result<TeamRecord, String> {
             started_at: None,
             finished_at: None,
             last_summary: None,
-            workspace_mode: None,
+            workspace_mode: ws_mode,
+            cwd: None,
+            worktree_branch: None,
             native_conversation_id: None,
         });
     }
@@ -555,6 +580,12 @@ pub fn update_fries_team(team_id: &str, input: UpdateTeamInput) -> Result<TeamRe
             } else {
                 prev.and_then(|p| p.error.clone())
             };
+            let next_ws_mode = m
+                .workspace_mode
+                .as_deref()
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| matches!(s.as_str(), "worktree" | "inherit"))
+                .or_else(|| prev.and_then(|p| p.workspace_mode.clone()));
             rebuilt.push(TeamMember {
                 id: mid,
                 name: mname.to_string(),
@@ -572,7 +603,9 @@ pub fn update_fries_team(team_id: &str, input: UpdateTeamInput) -> Result<TeamRe
                 started_at: if backend_changed { None } else { prev.and_then(|p| p.started_at) },
                 finished_at: if backend_changed { None } else { prev.and_then(|p| p.finished_at) },
                 last_summary: if backend_changed { None } else { prev.and_then(|p| p.last_summary.clone()) },
-                workspace_mode: None,
+                workspace_mode: next_ws_mode,
+                cwd: prev.and_then(|p| p.cwd.clone()),
+                worktree_branch: prev.and_then(|p| p.worktree_branch.clone()),
                 native_conversation_id: None,
             });
         }
@@ -1117,6 +1150,8 @@ pub fn read_agy_swarm_snapshot(native_sid: &str, running_files: &HashSet<String>
                 finished_at: None,
                 last_summary: None,
                 workspace_mode: ws_mode,
+                cwd: None,
+                worktree_branch: None,
                 native_conversation_id: conv_id,
             });
         }

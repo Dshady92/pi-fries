@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { api } from "./api";
+import { dispatchAttentionNotify } from "./lib/notify";
 import { useStore } from "./store";
 import type { ModelInfo, PiMessage, SessionStats, TeamMember, TeamModelRef, TeamSnapshot, TeamSummary } from "./types";
 
@@ -10,6 +11,7 @@ export interface CreateTeamPayload {
   leadFile?: string;
   permissionMode?: "bypass" | "auto" | "default" | "plan" | string;
   autoLaunch: boolean;
+  isolateWorktrees?: boolean;
   members: Array<{
     id?: string;
     name: string;
@@ -17,6 +19,7 @@ export interface CreateTeamPayload {
     backend: string;
     model?: TeamModelRef;
     prompt: string;
+    workspaceMode?: "worktree" | "inherit";
   }>;
   tasks: Array<{
     id?: string;
@@ -108,8 +111,44 @@ export const useTeamStore = create<TeamState>((set, get) => ({
   async loadTeams() {
     set({ loadingList: true });
     try {
+      const prevMap = new Map(get().teams.map((t) => [t.id, t]));
+      const hadLoaded = get().teams.length > 0;
       const res = await api<{ teams?: TeamSummary[] }>("/teams");
       const list = res.teams || [];
+      if (hadLoaded) {
+        for (const t of list) {
+          const prev = prevMap.get(t.id);
+          if (!prev) {
+            if (t.state === "review_pending") {
+              dispatchAttentionNotify({
+                kind: "team",
+                title: `团队计划待审阅 · ${t.name}`,
+                body: `${t.memberCount} 名成员等待你批准启动`,
+                tag: `team-review-${t.id}`,
+                onClick: () => get().setWorkbenchOpen(true, t.id),
+              });
+            }
+          } else if (prev.state !== t.state) {
+            if (t.state === "completed") {
+              dispatchAttentionNotify({
+                kind: "team",
+                title: `协作团队已完成 · ${t.name}`,
+                body: `全部成员已收尾（${t.taskDone}/${t.taskTotal || t.memberCount}）`,
+                tag: `team-done-${t.id}`,
+                onClick: () => get().setWorkbenchOpen(true, t.id),
+              });
+            } else if (t.state === "failed") {
+              dispatchAttentionNotify({
+                kind: "approval",
+                title: `团队成员运行异常 · ${t.name}`,
+                body: "请打开协作工作台检查报错并重试",
+                tag: `team-err-${t.id}`,
+                onClick: () => get().setWorkbenchOpen(true, t.id),
+              });
+            }
+          }
+        }
+      }
       set({ teams: list });
       const curId = get().activeTeamId;
       if (curId && !list.some((t) => t.id === curId)) {

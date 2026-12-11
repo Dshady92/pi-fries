@@ -3,6 +3,7 @@ mod acp;
 mod pi;
 mod sessions;
 mod teams;
+mod worktree;
 
 use axum::{
     body::Bytes,
@@ -62,6 +63,8 @@ struct AppState {
     sidechats: Arc<Mutex<SideChats>>,
     // 每个 cwd 当前打开的会话文件（cwd 键已归一化）
     active: Arc<Mutex<HashMap<String, String>>>,
+    /// 当前等待人工处理的扩展对话框请求（供刷新页面或手机端打开时即时恢复）
+    pending_ui_reqs: Arc<Mutex<Vec<Value>>>,
 }
 
 /// 与 pi.rs 的 normalize_cwd 保持一致：反斜杠转正斜杠、去尾分隔符、小写
@@ -1692,9 +1695,30 @@ struct UiReq {
 }
 
 async fn ui_response(State(st): State<Arc<AppState>>, Json(req): Json<UiReq>) -> Response {
+    let req_id = req
+        .payload
+        .get("id")
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .to_string();
+    let mark_resolved = |st: &Arc<AppState>| {
+        if !req_id.is_empty() {
+            if let Ok(mut list) = st.pending_ui_reqs.lock() {
+                list.retain(|x| x.get("id").and_then(|v| v.as_str()) != Some(req_id.as_str()));
+            }
+            let _ = st.hub.send(json!({
+                "type": "extension_ui_resolved",
+                "id": req_id,
+                "file": req.file,
+            }));
+        }
+    };
     if let Some(f) = req.file.as_deref().filter(|s| acp::is_acp_file(s)) {
         return match st.acp.respond_permission(f, &req.cwd, &req.payload).await {
-            Ok(_) => Json(json!({"ok": true})).into_response(),
+            Ok(_) => {
+                mark_resolved(&st);
+                Json(json!({"ok": true})).into_response()
+            }
             Err(e) => (StatusCode::BAD_GATEWAY, Json(json!({"error": e}))).into_response(),
         };
     }
@@ -1717,9 +1741,43 @@ async fn ui_response(State(st): State<Arc<AppState>>, Json(req): Json<UiReq>) ->
         }
     };
     match proc.send(&req.payload).await {
-        Ok(_) => Json(json!({"ok": true})).into_response(),
+        Ok(_) => {
+            mark_resolved(&st);
+            Json(json!({"ok": true})).into_response()
+        }
         Err(e) => (StatusCode::BAD_GATEWAY, Json(json!({"error": e}))).into_response(),
     }
+}
+
+/// 返回当前所有待人工处理的事项（挂起的扩展审批对话框 + 待审批配对请求），供桌面端刷新或移动端冷启时恢复
+async fn get_attention(State(st): State<Arc<AppState>>) -> impl IntoResponse {
+    let ui_reqs = st
+        .pending_ui_reqs
+        .lock()
+        .map(|l| l.clone())
+        .unwrap_or_default();
+    let now = now_ms();
+    let pair_reqs: Vec<Value> = st
+        .pair_reqs
+        .lock()
+        .map(|m| {
+            m.values()
+                .filter(|r| r.status == "pending" && now.saturating_sub(r.created_at) < 180_000)
+                .map(|r| {
+                    json!({
+                        "id": r.id,
+                        "name": r.name,
+                        "ip": r.ip,
+                        "createdAt": r.created_at,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Json(json!({
+        "uiReqs": ui_reqs,
+        "pairReqs": pair_reqs,
+    }))
 }
 
 #[derive(Deserialize)]
@@ -2372,6 +2430,67 @@ async fn git_revert(Json(req): Json<GitRevertReq>) -> impl IntoResponse {
         Ok(Ok(())) => Json(json!({ "ok": true })).into_response(),
         Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": format!("任务失败：{e}") }))).into_response(),
+    }
+}
+
+async fn list_worktrees_handler(Query(q): Query<GitQuery>) -> impl IntoResponse {
+    let cwd = q.cwd.clone();
+    match tokio::task::spawn_blocking(move || worktree::list_worktrees(&cwd)).await {
+        Ok(Ok(res)) => Json(json!(res)).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+async fn create_worktree_handler(Json(req): Json<worktree::CreateWorktreeReq>) -> impl IntoResponse {
+    match tokio::task::spawn_blocking(move || worktree::create_worktree(req)).await {
+        Ok(Ok(res)) => Json(json!({
+            "ok": true,
+            "worktree": res.worktree,
+            "mainRoot": res.main_root,
+            "mainBranch": res.main_branch,
+            "copiedFiles": res.copied_files,
+            "setupRan": res.setup_ran,
+            "setupOutput": res.setup_output,
+            "setupError": res.setup_error,
+        }))
+        .into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+async fn diff_worktree_handler(Json(req): Json<worktree::WorktreeDiffReq>) -> impl IntoResponse {
+    match tokio::task::spawn_blocking(move || worktree::diff_worktree(req)).await {
+        Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+async fn merge_worktree_handler(Json(req): Json<worktree::MergeWorktreeReq>) -> impl IntoResponse {
+    match tokio::task::spawn_blocking(move || worktree::merge_worktree(req)).await {
+        Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Err(e)) => {
+            if let Some(msg) = e.strip_prefix("NEEDS_COMMIT:") {
+                (
+                    StatusCode::CONFLICT,
+                    Json(json!({ "error": msg, "needsCommit": true })),
+                )
+                    .into_response()
+            } else {
+                (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response()
+            }
+        }
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+async fn remove_worktree_handler(Json(req): Json<worktree::RemoveWorktreeReq>) -> impl IntoResponse {
+    match tokio::task::spawn_blocking(move || worktree::remove_worktree(req)).await {
+        Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
     }
 }
 
@@ -3196,11 +3315,47 @@ async fn dispatch_team_member_prompt(
     let Some(member) = team.members.iter().find(|m| m.id == member_id).cloned() else {
         return Err("成员不存在".into());
     };
-    let cwd = team.cwd.clone();
+    let mut cwd = member.cwd.clone().unwrap_or_else(|| team.cwd.clone());
     let perm_mode = team.permission_mode.clone();
     let backend = member.backend.clone();
     let model_ref = member.model.clone();
     let mut session_file = member.session_file.clone();
+
+    // 若该成员开启了 Git Worktree 隔离且尚未分配独立目录，则自动创建隔离 Worktree（同步 .worktreeinclude + setup）
+    if member.workspace_mode.as_deref() == Some("worktree") && member.cwd.is_none() {
+        let wt_req = worktree::CreateWorktreeReq {
+            cwd: team.cwd.clone(),
+            name: Some(format!("{}-{}", team.name, member.name)),
+            base_branch: None,
+            run_setup: Some(true),
+        };
+        let created_wt = tokio::task::spawn_blocking(move || worktree::create_worktree(wt_req))
+            .await
+            .map_err(|e| format!("创建隔离 Worktree 任务异常：{e}"))??;
+        cwd = created_wt.worktree.path.clone();
+        let wt_branch = created_wt.worktree.branch.clone();
+        if let Some(mut fresh) = teams::load_fries_team(&team_id) {
+            if let Some(m) = fresh.members.iter_mut().find(|x| x.id == member_id) {
+                m.cwd = Some(cwd.clone());
+                m.worktree_branch = Some(wt_branch.clone());
+            }
+            fresh.updated_at = teams::now_ms();
+            let _ = teams::save_fries_team(&fresh);
+            let copied_note = if created_wt.copied_files.is_empty() {
+                String::new()
+            } else {
+                format!("，已同步 {}", created_wt.copied_files.join("、"))
+            };
+            let _ = teams::append_team_message(
+                &team_id,
+                "system",
+                &member.name,
+                "system",
+                &format!("已为 {} 创建隔离 Worktree（分支 {}）{}", member.name, wt_branch, copied_note),
+            );
+            emit_team_update(&st, &team_id);
+        }
+    }
 
     // 先立刻标为 starting（冷启动中），避免 Pi 冷启动数十秒期间界面一直显示「待启动」
     if session_file.is_none() {
@@ -3557,11 +3712,12 @@ async fn update_team_handler(
         Ok(Ok(updated)) => {
             // 将最新权限策略与模型即时同步给已创建的 ACP 成员会话
             for m in &updated.members {
+                let m_cwd = m.cwd.as_deref().unwrap_or(&updated.cwd);
                 if let Some(ref sf) = m.session_file {
                     if acp::is_acp_file(sf) {
-                        apply_acp_team_permission(&st, sf, &updated.cwd, &updated.permission_mode).await;
+                        apply_acp_team_permission(&st, sf, m_cwd, &updated.permission_mode).await;
                         if let Some(ref mr) = m.model {
-                            let _ = st.acp.set_model(sf, &updated.cwd, &mr.id).await;
+                            let _ = st.acp.set_model(sf, m_cwd, &mr.id).await;
                         }
                     }
                 }
@@ -3639,14 +3795,15 @@ async fn pause_team_handler(
     };
     let cwd = team.cwd.clone();
     for m in &mut team.members {
+        let m_cwd = m.cwd.as_deref().unwrap_or(&cwd);
         if let Some(ref sf) = m.session_file {
             if acp::is_acp_file(sf) {
-                let _ = st.acp.cancel(sf, &cwd).await;
+                let _ = st.acp.cancel(sf, m_cwd).await;
             } else if let Some(proc) = sess_proc(&st, Some(sf.as_str())).await {
                 let _ = proc.request(json!({"type": "abort"}), 10_000).await;
                 let _ = proc.request(json!({"type": "clear_queue"}), 5_000).await;
             }
-            mark_idle(&st, sf, &cwd);
+            mark_idle(&st, sf, m_cwd);
         }
         if m.status == "running" {
             m.status = "paused".into();
@@ -3873,11 +4030,12 @@ async fn team_tasks_handler(
         Ok(Ok(updated)) => {
             // 将最新权限策略与模型即时同步给已创建的 ACP 成员会话
             for m in &updated.members {
+                let m_cwd = m.cwd.as_deref().unwrap_or(&updated.cwd);
                 if let Some(ref sf) = m.session_file {
                     if acp::is_acp_file(sf) {
-                        apply_acp_team_permission(&st, sf, &updated.cwd, &updated.permission_mode).await;
+                        apply_acp_team_permission(&st, sf, m_cwd, &updated.permission_mode).await;
                         if let Some(ref mr) = m.model {
-                            let _ = st.acp.set_model(sf, &updated.cwd, &mr.id).await;
+                            let _ = st.acp.set_model(sf, m_cwd, &mr.id).await;
                         }
                     }
                 }
@@ -3916,18 +4074,28 @@ async fn delete_team_handler(
     State(st): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Response {
-    let cwd = teams::load_fries_team(&id).map(|t| t.cwd).unwrap_or_default();
+    let team_snap = teams::load_fries_team(&id);
+    let default_cwd = team_snap.as_ref().map(|t| t.cwd.clone()).unwrap_or_default();
+    let mut cwd_by_file: HashMap<String, String> = HashMap::new();
+    if let Some(ref t) = team_snap {
+        for m in &t.members {
+            if let Some(ref sf) = m.session_file {
+                cwd_by_file.insert(sf.clone(), m.cwd.clone().unwrap_or_else(|| t.cwd.clone()));
+            }
+        }
+    }
     let id_c = id.clone();
     let res = tokio::task::spawn_blocking(move || teams::delete_fries_team(&id_c)).await;
     match res {
         Ok(Ok(files)) => {
             for sf in files {
+                let m_cwd = cwd_by_file.get(&sf).map(|s| s.as_str()).unwrap_or(&default_cwd);
                 if acp::is_acp_file(&sf) {
-                    let _ = st.acp.cancel(&sf, &cwd).await;
+                    let _ = st.acp.cancel(&sf, m_cwd).await;
                 } else if let Some(proc) = sess_proc(&st, Some(sf.as_str())).await {
                     let _ = proc.request(json!({"type": "abort"}), 5_000).await;
                 }
-                mark_idle(&st, &sf, &cwd);
+                mark_idle(&st, &sf, m_cwd);
             }
             emit_team_update(&st, &id);
             Json(json!({ "ok": true })).into_response()
@@ -4031,6 +4199,14 @@ fn spawn_hub_tracker(st: Arc<AppState>) {
                 Ok(v) => {
                     st.msg_version.fetch_add(1, Ordering::Relaxed);
                     let kind = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
+                    if kind == "extension_ui_resolved" {
+                        if let Some(id) = v.get("id").and_then(|x| x.as_str()) {
+                            if let Ok(mut list) = st.pending_ui_reqs.lock() {
+                                list.retain(|x| x.get("id").and_then(|s| s.as_str()) != Some(id));
+                            }
+                        }
+                        continue;
+                    }
                     if let Some(f) = event_file(&st, &v) {
                         let fl = f.to_lowercase();
                         match kind {
@@ -4051,6 +4227,34 @@ fn spawn_hub_tracker(st: Arc<AppState>) {
                                     }
                                 }
                             }
+                            "extension_ui_request" => {
+                                let method = v.get("method").and_then(|x| x.as_str()).unwrap_or("");
+                                if matches!(method, "select" | "confirm" | "input" | "editor") {
+                                    if let Some(id) = v.get("id").and_then(|x| x.as_str()).filter(|s| !s.is_empty()) {
+                                        let mut item = v.clone();
+                                        if let Some(obj) = item.as_object_mut() {
+                                            obj.entry("file").or_insert_with(|| Value::String(f.clone()));
+                                            obj.entry("createdAt").or_insert_with(|| json!(now_ms()));
+                                        }
+                                        if let Ok(mut list) = st.pending_ui_reqs.lock() {
+                                            if !list.iter().any(|x| x.get("id").and_then(|s| s.as_str()) == Some(id)) {
+                                                list.push(item);
+                                                if list.len() > 64 {
+                                                    let drop_n = list.len() - 64;
+                                                    list.drain(0..drop_n);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            "extension_ui_resolved" => {
+                                if let Some(id) = v.get("id").and_then(|x| x.as_str()) {
+                                    if let Ok(mut list) = st.pending_ui_reqs.lock() {
+                                        list.retain(|x| x.get("id").and_then(|s| s.as_str()) != Some(id));
+                                    }
+                                }
+                            }
                             "agent_settled" | "host_pi_exited" => {
                                 clear_spawning(&st, &fl);
                                 if let Ok(mut r) = st.running.lock() {
@@ -4058,6 +4262,14 @@ fn spawn_hub_tracker(st: Arc<AppState>) {
                                 }
                                 if let Ok(mut pp) = st.pending_prompts.lock() {
                                     pp.remove(&fl);
+                                }
+                                if let Ok(mut list) = st.pending_ui_reqs.lock() {
+                                    list.retain(|x| {
+                                        x.get("file")
+                                            .and_then(|s| s.as_str())
+                                            .map(|s| s.to_lowercase() != fl)
+                                            .unwrap_or(true)
+                                    });
                                 }
                                 // 同步 Fries 多 Agent 团队成员完成态、真实 LLM 报错与最后回复摘要
                                 let st_t = st.clone();
@@ -4199,6 +4411,7 @@ async fn main() {
         side: Arc::new(Mutex::new(side_load().0)),
         sidechats: Arc::new(Mutex::new(side_load().1)),
         active: Arc::new(Mutex::new(HashMap::new())),
+        pending_ui_reqs: Arc::new(Mutex::new(Vec::new())),
     });
     spawn_hub_tracker(st.clone());
     spawn_team_watcher(st.clone());
@@ -4300,6 +4513,12 @@ async fn main() {
         .route("/files", get(list_files))
         .route("/git", get(git_status))
         .route("/git/revert", post(git_revert))
+        .route("/worktrees", get(list_worktrees_handler))
+        .route("/worktree/create", post(create_worktree_handler))
+        .route("/worktree/diff", post(diff_worktree_handler))
+        .route("/worktree/merge", post(merge_worktree_handler))
+        .route("/worktree/remove", post(remove_worktree_handler))
+        .route("/attention", get(get_attention))
         .route("/file", get(read_file))
         .route("/file/open", post(open_local_file))
         .route("/doc-preview", get(read_doc_preview))

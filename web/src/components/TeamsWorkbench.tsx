@@ -9,6 +9,9 @@ import {
   ExternalLink,
   Eye,
   Folder,
+  GitBranch,
+  GitBranchPlus,
+  GitMerge,
   Layers,
   ListChecks,
   Loader2,
@@ -28,9 +31,11 @@ import {
 import { useStore } from "../store";
 import { useTeamStore, type CreateTeamPayload } from "../teamstore";
 import { modelVisibilityKey, useSettings } from "../settings";
+import { api } from "../api";
 import { displayCwd, projectName, relTime } from "../lib/format";
 import { MessageList } from "./Messages";
-import type { ModelInfo, TeamMember, TeamSnapshot } from "../types";
+import { WorktreeMergeModal } from "./WorktreeModal";
+import type { ModelInfo, TeamMember, TeamSnapshot, WorktreeEntry, WorktreeListResult } from "../types";
 
 const PERMISSION_MODES: Array<{ id: "bypass" | "auto" | "default" | "plan"; label: string; hint: string }> = [
   { id: "bypass", label: "免审批（全自动）", hint: "AGY 成员自动放行全部权限确认，不弹窗阻塞" },
@@ -137,6 +142,7 @@ export function TeamsWorkbench() {
   const [sendingMsg, setSendingMsg] = useState(false);
   const [newTaskSubject, setNewTaskSubject] = useState("");
   const [newTaskOwner, setNewTaskOwner] = useState("");
+  const [mergeCtx, setMergeCtx] = useState<{ repoCwd: string; worktree: WorktreeEntry; mainBranch: string } | null>(null);
   const feedEndRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -224,7 +230,7 @@ export function TeamsWorkbench() {
 
   const handleInlineMemberChange = async (
     memberId: string,
-    patch: { backend?: string; model?: { provider: string; id: string } | undefined },
+    patch: { backend?: string; model?: { provider: string; id: string } | undefined; workspaceMode?: "worktree" | "inherit" },
   ) => {
     if (!activeTeam || isSwarm) return;
     const nextMembers = activeTeam.members.map((m) => {
@@ -236,10 +242,12 @@ export function TeamsWorkbench() {
           backend: m.backend,
           model: m.model ? { provider: m.model.provider, id: m.model.id } : undefined,
           prompt: m.prompt,
+          workspaceMode: (m.workspaceMode === "worktree" ? "worktree" : "inherit") as "worktree" | "inherit",
         };
       }
       const nextBackend = patch.backend ?? m.backend;
       const nextModel = "model" in patch ? patch.model : m.model ? { provider: m.model.provider, id: m.model.id } : undefined;
+      const nextWs = patch.workspaceMode ?? (m.workspaceMode === "worktree" ? "worktree" : "inherit");
       return {
         id: m.id,
         name: m.name,
@@ -247,9 +255,44 @@ export function TeamsWorkbench() {
         backend: nextBackend,
         model: nextModel,
         prompt: m.prompt,
+        workspaceMode: nextWs,
       };
     });
     await updateTeam(activeTeam.id, { members: nextMembers });
+  };
+
+  const openMemberMergeModal = async (m: TeamMember) => {
+    if (!activeTeam || !m.cwd) return;
+    try {
+      const res = await api<WorktreeListResult>(`/worktrees?cwd=${encodeURIComponent(activeTeam.cwd)}`);
+      const norm = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+      const found = res.worktrees?.find((w) => norm(w.path) === norm(m.cwd!));
+      if (found) {
+        setMergeCtx({
+          repoCwd: res.mainRoot || activeTeam.cwd,
+          worktree: found,
+          mainBranch: res.mainBranch || "main",
+        });
+        return;
+      }
+    } catch {
+      // fallback
+    }
+    setMergeCtx({
+      repoCwd: activeTeam.cwd,
+      worktree: {
+        path: m.cwd,
+        branch: m.worktreeBranch || "HEAD",
+        head: "",
+        detached: false,
+        main: false,
+        managed: true,
+        dirtyCount: 0,
+        ahead: 0,
+        behind: 0,
+      },
+      mainBranch: "main",
+    });
   };
 
   const handlePermissionModeChange = async (permissionMode: string) => {
@@ -561,6 +604,7 @@ export function TeamsWorkbench() {
                       else void launchTeam(activeTeam.id, m.id);
                     }}
                     onUpdateMember={(memberId, patch) => void handleInlineMemberChange(memberId, patch)}
+                    onMergeMemberWorktree={(m) => void openMemberMergeModal(m)}
                   />
 
                   {/* 任务 DAG / 清单区 */}
@@ -850,6 +894,15 @@ export function TeamsWorkbench() {
         </div>
 
         {createOpen && <CreateTeamModal onClose={() => setCreateOpen(false)} />}
+        {mergeCtx && (
+          <WorktreeMergeModal
+            repoCwd={mergeCtx.repoCwd}
+            worktree={mergeCtx.worktree}
+            mainBranch={mergeCtx.mainBranch}
+            onClose={() => setMergeCtx(null)}
+            onDone={() => void refreshActiveTeam()}
+          />
+        )}
       </div>
     </div>
   );
@@ -872,6 +925,7 @@ function TeamTopologyCanvas({
   onOpenSession,
   onLaunchMember,
   onUpdateMember,
+  onMergeMemberWorktree,
 }: {
   team: TeamSnapshot;
   selectedMemberId: string | null;
@@ -880,7 +934,11 @@ function TeamTopologyCanvas({
   onSelectMember: (m: TeamMember) => void;
   onOpenSession: (sessionFile?: string | null) => void;
   onLaunchMember: (m: TeamMember) => void;
-  onUpdateMember: (memberId: string, patch: { backend?: string; model?: { provider: string; id: string } | undefined }) => void;
+  onUpdateMember: (
+    memberId: string,
+    patch: { backend?: string; model?: { provider: string; id: string } | undefined; workspaceMode?: "worktree" | "inherit" },
+  ) => void;
+  onMergeMemberWorktree: (m: TeamMember) => void;
 }) {
   const isSwarm = team.source === "agy-swarm";
 
@@ -1117,6 +1175,25 @@ function TeamTopologyCanvas({
                         </option>
                       ))}
                     </select>
+                    {!m.cwd && (
+                      <button
+                        type="button"
+                        className={"wt-mode-pill" + (m.workspaceMode === "worktree" ? " on" : "")}
+                        title={
+                          m.workspaceMode === "worktree"
+                            ? "已启用独立 Git Worktree 隔离（点击切回共享主目录）"
+                            : "点击为该成员启用独立 Git Worktree 隔离"
+                        }
+                        onClick={() =>
+                          onUpdateMember(m.id, {
+                            workspaceMode: m.workspaceMode === "worktree" ? "inherit" : "worktree",
+                          })
+                        }
+                      >
+                        <GitBranchPlus size={10} />
+                        <span>{m.workspaceMode === "worktree" ? "隔离WT" : "共享"}</span>
+                      </button>
+                    )}
                   </div>
                 ) : (
                   <>
@@ -1127,10 +1204,17 @@ function TeamTopologyCanvas({
                           ? "Pi 默认模型"
                           : "AGY 默认模型"}
                     </span>
-                    {m.workspaceMode && <span className="wb-tag">{m.workspaceMode}</span>}
+                    {m.workspaceMode && !m.worktreeBranch && <span className="wb-tag">{m.workspaceMode}</span>}
                   </>
                 )}
               </div>
+
+              {m.worktreeBranch && (
+                <div className="teams-wt-chip" title={m.cwd ? displayCwd(m.cwd) : m.worktreeBranch}>
+                  <GitBranch size={11} className="shrink-0 text-emerald-400" />
+                  <span className="truncate font-mono">{m.worktreeBranch}</span>
+                </div>
+              )}
 
               {m.error && (
                 <div className="teams-member-err-box" title={m.error}>
@@ -1164,6 +1248,17 @@ function TeamTopologyCanvas({
                     会话
                   </button>
                 )}
+                {!isSwarm && m.cwd && m.worktreeBranch && (
+                  <button
+                    type="button"
+                    className="teams-mini-btn ok"
+                    title={`查看差异、合并 ${m.worktreeBranch} 回主分支或清理 Worktree`}
+                    onClick={() => onMergeMemberWorktree(m)}
+                  >
+                    <GitMerge size={11} />
+                    合并
+                  </button>
+                )}
               </div>
             </div>
           );
@@ -1180,6 +1275,7 @@ interface DraftMember {
   backend: string;
   modelKey: string;
   prompt: string;
+  workspaceMode: "worktree" | "inherit";
 }
 
 const PRESETS: Array<{
@@ -1266,8 +1362,9 @@ function CreateTeamModal({ onClose }: { onClose: () => void }) {
   const [goal, setGoal] = useState("");
   const [cwd, setCwd] = useState(defaultCwd);
   const [permissionMode, setPermissionMode] = useState<"bypass" | "auto" | "default" | "plan">("bypass");
+  const [isolateWorktrees, setIsolateWorktrees] = useState(false);
   const [members, setMembers] = useState<DraftMember[]>(() =>
-    PRESETS[0].members.map((m, i) => ({ ...m, id: `m-${i + 1}`, modelKey: "" })),
+    PRESETS[0].members.map((m, i) => ({ ...m, id: `m-${i + 1}`, modelKey: "", workspaceMode: "inherit" })),
   );
   const [submitting, setSubmitting] = useState(false);
 
@@ -1280,14 +1377,34 @@ function CreateTeamModal({ onClose }: { onClose: () => void }) {
     const p = PRESETS.find((x) => x.id === presetId);
     if (!p) return;
     setName(p.label);
-    setMembers(p.members.map((m, i) => ({ ...m, id: `m-${i + 1}`, modelKey: "" })));
+    setMembers(
+      p.members.map((m, i) => ({
+        ...m,
+        id: `m-${i + 1}`,
+        modelKey: "",
+        workspaceMode: isolateWorktrees ? "worktree" : "inherit",
+      })),
+    );
+  };
+
+  const toggleAllWorktrees = (on: boolean) => {
+    setIsolateWorktrees(on);
+    setMembers((prev) => prev.map((m) => ({ ...m, workspaceMode: on ? "worktree" : "inherit" })));
   };
 
   const addMember = () => {
     const idx = members.length + 1;
     setMembers((prev) => [
       ...prev,
-      { id: `m-${idx}`, name: `agent-${idx}`, role: "协作成员", backend: "acp:agy", modelKey: "", prompt: "" },
+      {
+        id: `m-${idx}`,
+        name: `agent-${idx}`,
+        role: "协作成员",
+        backend: "acp:agy",
+        modelKey: "",
+        prompt: "",
+        workspaceMode: isolateWorktrees ? "worktree" : "inherit",
+      },
     ]);
   };
 
@@ -1310,6 +1427,7 @@ function CreateTeamModal({ onClose }: { onClose: () => void }) {
         leadFile: current && !current._draft ? current.file : undefined,
         permissionMode,
         autoLaunch,
+        isolateWorktrees,
         members: members
           .filter((m) => m.name.trim())
           .map((m) => {
@@ -1325,6 +1443,7 @@ function CreateTeamModal({ onClose }: { onClose: () => void }) {
               backend: m.backend,
               model,
               prompt: m.prompt.trim() || goal.trim(),
+              workspaceMode: m.workspaceMode,
             };
           }),
         tasks: members
@@ -1409,12 +1528,26 @@ function CreateTeamModal({ onClose }: { onClose: () => void }) {
             />
           </label>
 
-          <div className="flex items-center justify-between mt-3 mb-1.5">
+          <div className="flex items-center justify-between gap-2 mt-3 mb-1.5 flex-wrap">
             <span className="text-[12px] font-medium text-fg">团队成员编排 ({members.length})</span>
-            <button type="button" className="teams-quick-btn" onClick={addMember}>
-              <Plus size={12} />
-              添加成员
-            </button>
+            <div className="flex items-center gap-2">
+              <label
+                className="inline-flex items-center gap-1.5 text-[11.5px] text-fg-2 cursor-pointer select-none"
+                title="启动时自动为成员创建独立 Git Worktree 分支并同步 .worktreeinclude，彻底避免并发改文件冲突"
+              >
+                <input
+                  type="checkbox"
+                  checked={isolateWorktrees}
+                  onChange={(e) => toggleAllWorktrees(e.target.checked)}
+                />
+                <GitBranchPlus size={12} className={isolateWorktrees ? "text-emerald-400" : "text-fg-3"} />
+                <span>全队 Worktree 隔离</span>
+              </label>
+              <button type="button" className="teams-quick-btn" onClick={addMember}>
+                <Plus size={12} />
+                添加成员
+              </button>
+            </div>
           </div>
 
           <div className="teams-draft-members">
@@ -1455,6 +1588,23 @@ function CreateTeamModal({ onClose }: { onClose: () => void }) {
                         </option>
                       ))}
                     </select>
+                    <button
+                      type="button"
+                      className={"wt-mode-pill" + (m.workspaceMode === "worktree" ? " on" : "")}
+                      title={
+                        m.workspaceMode === "worktree"
+                          ? "该成员将在独立 Git Worktree 中运行（点击切换为共享主目录）"
+                          : "点击为该成员启用独立 Git Worktree 隔离"
+                      }
+                      onClick={() =>
+                        updateMember(idx, {
+                          workspaceMode: m.workspaceMode === "worktree" ? "inherit" : "worktree",
+                        })
+                      }
+                    >
+                      <GitBranchPlus size={11} />
+                      <span>{m.workspaceMode === "worktree" ? "隔离WT" : "共享"}</span>
+                    </button>
                     <button
                       type="button"
                       className="icon-btn text-rose-400"

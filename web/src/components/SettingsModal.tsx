@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  Bell,
   Check,
   Code2,
   Cpu,
@@ -37,6 +38,11 @@ import {
   type ThemePreset,
 } from "../settings";
 import { useStore } from "../store";
+import {
+  dispatchAttentionNotify,
+  getNotificationPermission,
+  requestNotificationPermission,
+} from "../lib/notify";
 import { McpSettingsTab } from "./McpSettingsTab";
 import { BackendsSettingsTab } from "./BackendsSettingsTab";
 import { ModelsSettingsTab } from "./ModelsSettingsTab";
@@ -170,6 +176,7 @@ export function SettingsModal() {
   const [devLoading, setDevLoading] = useState(false);
   const [genLoading, setGenLoading] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [notifPerm, setNotifPerm] = useState<NotificationPermission | "unsupported">(() => getNotificationPermission());
   const approvePair = useStore((s) => s.approvePair);
 
   const loadDevices = async () => {
@@ -719,6 +726,109 @@ export function SettingsModal() {
                       aria-checked={settings.showMinimap}
                       className={"toggle-switch" + (settings.showMinimap ? " on" : "")}
                       onClick={() => update({ showMinimap: !settings.showMinimap })}
+                    />
+                  </div>
+                </section>
+
+                <section className="settings-sec">
+                  <div className="settings-sec-title">
+                    <span className="inline-flex items-center gap-1.5">
+                      <Bell size={13} style={{ color: "var(--color-accent)" }} />
+                      <span>注意力队列与系统通知</span>
+                    </span>
+                    <button
+                      type="button"
+                      className="uidlg-btn"
+                      onClick={async () => {
+                        let perm = getNotificationPermission();
+                        if (perm === "default") {
+                          perm = await requestNotificationPermission();
+                          setNotifPerm(perm);
+                        }
+                        dispatchAttentionNotify({
+                          kind: "approval",
+                          title: "Fries 通知测试",
+                          body: "当 Agent 等待权限确认或后台任务完成时，你会收到这类提醒。",
+                          force: true,
+                        });
+                        toast("已触发测试提醒");
+                      }}
+                    >
+                      测试通知
+                    </button>
+                  </div>
+                  <div className="settings-sec-desc">
+                    当后台会话完成、团队待审阅或 Agent 弹出权限审批时，自动置顶到侧栏「待你处理」并发送系统提醒。
+                  </div>
+
+                  <div className="toggle-row">
+                    <div>
+                      <div className="text-[12.5px] font-medium text-fg">桌面 / 浏览器系统通知</div>
+                      <div className="text-[11px] text-fg-3">
+                        {notifPerm === "granted"
+                          ? "已获得系统通知权限，点击通知可直接聚焦并跳转会话"
+                          : notifPerm === "denied"
+                            ? "当前浏览器已拒绝通知权限，请在浏览器地址栏或系统设置中放行"
+                            : notifPerm === "unsupported"
+                              ? "当前环境不支持 Web Notification，将自动降级为提示音与标题徽标"
+                              : "首次使用需授权系统通知权限"}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {notifPerm === "default" && (
+                        <button
+                          type="button"
+                          className="uidlg-btn primary"
+                          onClick={async () => {
+                            const p = await requestNotificationPermission();
+                            setNotifPerm(p);
+                            if (p === "granted") toast("已开启系统通知权限");
+                          }}
+                        >
+                          授权通知
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={settings.desktopNotify}
+                        className={"toggle-switch" + (settings.desktopNotify ? " on" : "")}
+                        onClick={async () => {
+                          const next = !settings.desktopNotify;
+                          update({ desktopNotify: next });
+                          if (next && getNotificationPermission() === "default") {
+                            setNotifPerm(await requestNotificationPermission());
+                          }
+                        }}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="toggle-row">
+                    <div>
+                      <div className="text-[12.5px] font-medium text-fg">轻提示音</div>
+                      <div className="text-[11px] text-fg-3">审批确认与后台完成分别使用柔和双音提醒</div>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={settings.notifySound}
+                      className={"toggle-switch" + (settings.notifySound ? " on" : "")}
+                      onClick={() => update({ notifySound: !settings.notifySound })}
+                    />
+                  </div>
+
+                  <div className="toggle-row">
+                    <div>
+                      <div className="text-[12.5px] font-medium text-fg">仅在窗口处于后台时提醒</div>
+                      <div className="text-[11px] text-fg-3">开启后，当前正在前台浏览 Fries 时不弹系统通知和提示音</div>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={settings.notifyOnlyHidden}
+                      className={"toggle-switch" + (settings.notifyOnlyHidden ? " on" : "")}
+                      onClick={() => update({ notifyOnlyHidden: !settings.notifyOnlyHidden })}
                     />
                   </div>
                 </section>

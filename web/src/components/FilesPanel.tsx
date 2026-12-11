@@ -12,14 +12,20 @@ import {
   Folder,
   FolderOpen,
   GitBranch,
+  GitBranchPlus,
+  GitMerge,
+  Loader2,
   Plus,
   RefreshCw,
   RotateCcw,
+  Trash2,
 } from "lucide-react";
 import { api } from "../api";
 import { useStore } from "../store";
 import { useSide } from "../sidestore";
 import { displayCwd, projectName } from "../lib/format";
+import { WorktreeMergeModal } from "./WorktreeModal";
+import type { CreateWorktreeResult, WorktreeEntry, WorktreeListResult } from "../types";
 
 interface Entry {
   name: string;
@@ -94,6 +100,9 @@ function FileIcon({ name }: { name: string }) {
 export function FilesPanel({ onFilePick }: { onFilePick?: () => void } = {}) {
   const cur = useStore((s) => s.current);
   const startNewSession = useStore((s) => s.startNewSession);
+  const toast = useStore((s) => s.toast);
+  const worktreeTick = useStore((s) => s.worktreeTick);
+  const bumpWorktreeTick = useStore((s) => s.bumpWorktreeTick);
   const view = useSide((s) => s.view);
   const viewing = useSide((s) => s.viewing);
 
@@ -105,6 +114,10 @@ export function FilesPanel({ onFilePick }: { onFilePick?: () => void } = {}) {
   const [dirs, setDirs] = useState<Record<string, Entry[]>>({});
   const [exp, setExp] = useState<Set<string>>(new Set());
   const [git, setGit] = useState<Git>({});
+  const [wtDetail, setWtDetail] = useState<WorktreeListResult | null>(null);
+  const [newWtName, setNewWtName] = useState("");
+  const [creatingWt, setCreatingWt] = useState(false);
+  const [mergeTarget, setMergeTarget] = useState<WorktreeEntry | null>(null);
   const [showIgnored, setShowIgnored] = useState(() => localStorage.getItem("pd-files-ignored") === "1");
   const [onlyChanged, setOnlyChanged] = useState(() => localStorage.getItem("pd-files-changed") === "1");
   const [refreshing, setRefreshing] = useState(false);
@@ -160,15 +173,39 @@ export function FilesPanel({ onFilePick }: { onFilePick?: () => void } = {}) {
     }
   }, [cwd]);
 
+  const loadWorktreeDetail = useCallback(async () => {
+    if (!cwd) return;
+    try {
+      const res = await api<WorktreeListResult>(`/worktrees?cwd=${encodeURIComponent(cwd)}`);
+      setWtDetail(res);
+    } catch {
+      setWtDetail(null);
+    }
+  }, [cwd]);
+
   useEffect(() => {
     setDirs({});
     setExp(new Set());
     setGit({});
+    setWtDetail(null);
     if (cwd && open) {
       loadDir("");
       loadGit();
     }
   }, [cwd, open, loadDir, loadGit]);
+
+  useEffect(() => {
+    if (worktreeTick > 0 && cwd && open) {
+      void loadGit();
+      if (wtOpen) void loadWorktreeDetail();
+    }
+  }, [worktreeTick, cwd, open, wtOpen, loadGit, loadWorktreeDetail]);
+
+  useEffect(() => {
+    if (wtOpen && cwd) {
+      void loadWorktreeDetail();
+    }
+  }, [wtOpen, cwd, loadWorktreeDetail]);
 
   // git 给的路径相对仓库根，文件树的路径相对 cwd：先算出 cwd 在仓库里的前缀
   const codeOf = useMemo(() => {
@@ -272,13 +309,90 @@ export function FilesPanel({ onFilePick }: { onFilePick?: () => void } = {}) {
   if (open && cwd) walk("", 0);
 
   const count = git.files ? Object.keys(git.files).length : 0;
-  const worktrees = useMemo<WorktreeInfo[]>(() => {
-    if (git.worktrees && git.worktrees.length > 0) return git.worktrees;
+  const worktrees = useMemo<WorktreeEntry[]>(() => {
+    if (wtDetail?.repo && wtDetail.worktrees.length > 0) return wtDetail.worktrees;
+    if (git.worktrees && git.worktrees.length > 0) {
+      return git.worktrees.map((w) => ({
+        path: w.path,
+        branch: w.branch,
+        head: w.head || "",
+        detached: !!w.detached,
+        main: !!w.main,
+        managed: false,
+        dirtyCount: 0,
+        ahead: 0,
+        behind: 0,
+      }));
+    }
     if (git.repo && git.root) {
-      return [{ path: displayCwd(git.root.replace(/\//g, BS)), branch: git.branch || "HEAD", main: true }];
+      return [
+        {
+          path: displayCwd(git.root.replace(/\//g, BS)),
+          branch: git.branch || "HEAD",
+          head: "",
+          detached: false,
+          main: true,
+          managed: false,
+          dirtyCount: count,
+          ahead: 0,
+          behind: 0,
+        },
+      ];
     }
     return [];
-  }, [git]);
+  }, [git, wtDetail, count]);
+
+  const mainBranch = wtDetail?.mainBranch || worktrees.find((w) => w.main)?.branch || git.branch || "main";
+
+  const createIsolatedWorktree = async () => {
+    if (!cwd || creatingWt) return;
+    setCreatingWt(true);
+    try {
+      const res = await api<CreateWorktreeResult>("/worktree/create", {
+        cwd,
+        name: newWtName.trim() || undefined,
+        runSetup: true,
+      });
+      setNewWtName("");
+      setWtOpen(false);
+      bumpWorktreeTick();
+      const copied = res.copiedFiles?.length ? `（已同步 ${res.copiedFiles.slice(0, 3).join("、")}）` : "";
+      toast(`已创建隔离 Worktree：${res.worktree.branch}${copied}`);
+      if (res.setupError) {
+        toast(`初始化脚本提示：${res.setupError}`, "warning");
+      }
+      startNewSession(res.worktree.path);
+      onFilePick?.();
+    } catch (e) {
+      toast("创建 Worktree 失败：" + (e as Error).message, "error");
+    } finally {
+      setCreatingWt(false);
+    }
+  };
+
+  const quickRemoveWorktree = async (wt: WorktreeEntry) => {
+    const warn =
+      wt.dirtyCount > 0 || wt.ahead > 0
+        ? `Worktree「${wt.branch}」仍有改动（${wt.ahead} 提交 / ${wt.dirtyCount} 未提交），确定强制清理吗？`
+        : `确定清理 Worktree「${wt.branch}」并删除分支？`;
+    if (!window.confirm(warn)) return;
+    try {
+      await api("/worktree/remove", {
+        cwd: wtDetail?.mainRoot || cwd,
+        worktreePath: wt.path,
+        deleteBranch: true,
+        force: wt.dirtyCount > 0 || wt.ahead > 0,
+      });
+      if (overrideCwd && norm(overrideCwd) === norm(wt.path)) {
+        setOverrideCwd(null);
+      }
+      bumpWorktreeTick();
+      void loadWorktreeDetail();
+      toast(`已清理 Worktree：${wt.branch}`);
+    } catch (e) {
+      toast("清理失败：" + (e as Error).message, "error");
+    }
+  };
 
   const activeRootNorm = norm(git.root || cwd);
   const sessionNorm = norm(sessionCwd);
@@ -324,11 +438,35 @@ export function FilesPanel({ onFilePick }: { onFilePick?: () => void } = {}) {
             </button>
 
             {wtOpen && (
-              <div className="wt-menu" role="listbox" aria-label="选择 Git Worktree">
+              <div className="wt-menu" role="listbox" aria-label="选择或管理 Git Worktree">
                 <div className="wt-menu-head">
-                  <span>Git Worktree</span>
+                  <span>Git Worktree 隔离工作区</span>
                   <span className="wt-menu-num">{worktrees.length}</span>
                 </div>
+                <form
+                  className="wt-create-row"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void createIsolatedWorktree();
+                  }}
+                >
+                  <input
+                    className="wt-create-input"
+                    value={newWtName}
+                    onChange={(e) => setNewWtName(e.target.value)}
+                    placeholder="新任务分支名（留空自动生成）…"
+                    disabled={creatingWt}
+                  />
+                  <button
+                    type="submit"
+                    className="wt-create-btn"
+                    title="新建隔离 Worktree 并开启新会话（自动同步 .worktreeinclude）"
+                    disabled={creatingWt}
+                  >
+                    {creatingWt ? <Loader2 size={11} className="animate-spin" /> : <GitBranchPlus size={11} />}
+                    <span>新建</span>
+                  </button>
+                </form>
                 <div className="wt-menu-list">
                   {worktrees.map((wt) => {
                     const wtNorm = norm(wt.path);
@@ -347,22 +485,53 @@ export function FilesPanel({ onFilePick }: { onFilePick?: () => void } = {}) {
                             <span className="wt-item-branch">{wt.branch}</span>
                             {wt.main && <span className="wt-tag">主</span>}
                             {isSess && <span className="wt-tag sess">当前会话</span>}
+                            {wt.ahead > 0 && <span className="wt-tag ahead">+{wt.ahead}</span>}
+                            {wt.dirtyCount > 0 && <span className="wt-tag dirty">{wt.dirtyCount}改</span>}
                           </div>
                           <div className="wt-item-path">{displayCwd(wt.path)}</div>
                         </button>
-                        <button
-                          type="button"
-                          className="wt-item-new"
-                          title={`在 ${projectName(wt.path)} (${wt.branch}) 新建会话`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setWtOpen(false);
-                            startNewSession(wt.path);
-                            onFilePick?.();
-                          }}
-                        >
-                          <Plus size={12} />
-                        </button>
+                        <div className="wt-item-acts">
+                          {!wt.main && (
+                            <button
+                              type="button"
+                              className="wt-item-new"
+                              title={`合并 ${wt.branch} 回 ${mainBranch}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setWtOpen(false);
+                                setMergeTarget(wt);
+                              }}
+                            >
+                              <GitMerge size={11} />
+                            </button>
+                          )}
+                          {!wt.main && (
+                            <button
+                              type="button"
+                              className="wt-item-new danger"
+                              title={`清理 Worktree (${wt.branch})`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void quickRemoveWorktree(wt);
+                              }}
+                            >
+                              <Trash2 size={11} />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="wt-item-new"
+                            title={`在 ${projectName(wt.path)} (${wt.branch}) 新建会话`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setWtOpen(false);
+                              startNewSession(wt.path);
+                              onFilePick?.();
+                            }}
+                          >
+                            <Plus size={12} />
+                          </button>
+                        </div>
                         {isAct && <Check size={13} className="shrink-0 text-blue-400 mr-1" />}
                       </div>
                     );
@@ -424,6 +593,22 @@ export function FilesPanel({ onFilePick }: { onFilePick?: () => void } = {}) {
           {err && <div className="frow err">{err}</div>}
           {rows}
         </div>
+      )}
+
+      {mergeTarget && (
+        <WorktreeMergeModal
+          repoCwd={wtDetail?.mainRoot || cwd}
+          worktree={mergeTarget}
+          mainBranch={mainBranch}
+          onClose={() => setMergeTarget(null)}
+          onDone={({ removed }) => {
+            if (removed && overrideCwd && norm(overrideCwd) === norm(mergeTarget.path)) {
+              setOverrideCwd(null);
+            }
+            void loadGit();
+            void loadWorktreeDetail();
+          }}
+        />
       )}
     </div>
   );

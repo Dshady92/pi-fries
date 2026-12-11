@@ -1,10 +1,23 @@
 import { create } from "zustand";
 import { api, ApiError, onUnauthorized, setToken } from "./api";
-import { textOf, ctxTokensOf, projectKey, stripAnsi, blocksOf } from "./lib/format";
+import { textOf, ctxTokensOf, projectKey, projectName, stripAnsi, blocksOf } from "./lib/format";
 import { buildUserContent, toRpcImages, type ImageAttachment } from "./lib/images";
+import { dispatchAttentionNotify } from "./lib/notify";
 import { invalidateCommandCache } from "./components/CmdPalette";
 import { extractTodosFromMessages, extractTodosFromTool, isTodoToolCall, isTodoToolName, normalizeTodoList } from "./lib/todos";
-import type { BackendInfo, LiveTool, ModelInfo, PiMessage, SessionState, SessionStats, SessionSummary, Toast, TodoItem, UiReq } from "./types";
+import type {
+  BackendInfo,
+  CreateWorktreeResult,
+  LiveTool,
+  ModelInfo,
+  PiMessage,
+  SessionState,
+  SessionStats,
+  SessionSummary,
+  Toast,
+  TodoItem,
+  UiReq,
+} from "./types";
 
 const DIALOGS = new Set(["select", "confirm", "input", "editor"]);
 let toastSeq = 0;
@@ -76,6 +89,7 @@ interface State {
   backends: BackendInfo[];
   defaultBackend: string;
   setDraftBackend: (backend: string) => void;
+  setDraftWorktree: (enabled: boolean, name?: string) => void;
   /** 所有会话待回答的扩展对话框，按 file 归属 */
   uiReqs: UiReq[];
   toasts: Toast[];
@@ -89,6 +103,11 @@ interface State {
   traces: TraceItem[];
   /** 每次轮次结束自增，驱动右侧 Diff 面板自动刷新 */
   diffRefreshTick: number;
+  /** 每次 Worktree 变更自增，驱动文件树与 Diff 面板刷新 */
+  worktreeTick: number;
+  bumpWorktreeTick: () => void;
+  dismissDone: (file: string) => void;
+  clearAllDone: () => void;
   /** 非本机设备尚未配对时显示配对页 */
   needPair: boolean;
   /** 配对完成后自增，用于触发 WS 重连 */
@@ -115,7 +134,7 @@ interface State {
   openSession: (s: SessionSummary) => Promise<void>;
   openSessionByFile: (file: string) => Promise<void>;
   forkSession: (upToIndex?: number, title?: string) => Promise<void>;
-  startNewSession: (cwd: string) => void;
+  startNewSession: (cwd: string, opts?: { worktree?: boolean; worktreeName?: string }) => void;
   addProject: (cwd: string, create?: boolean) => Promise<{ ok: boolean; cwd?: string; notFound?: boolean; error?: string }>;
   removeProject: (cwd: string) => Promise<void>;
   loadOlder: (limit?: number) => Promise<number>;
@@ -346,14 +365,30 @@ export const useStore = create<State>((set, get) => {
 
   function setSessionRunning(f: string, running: boolean) {
     const cur = get().current;
+    const prevSess = get().sessions.find((s) => lc(s.file) === f);
+    const wasRunning = !!prevSess?.running || (!!cur && lc(cur.file) === f && get().running);
     const sessions = get().sessions.map((s) => (lc(s.file) === f ? { ...s, running } : s));
     const patch: Partial<State> = { sessions };
-    // 跑完了且不是正在看的会话，标成「已完成未查看」
-    if (!running && (!cur || lc(cur.file) !== f || document.hidden)) {
+    // 跑完了且不是正在看的会话（或窗口在后台），标成「已完成未查看」并派发通知
+    const isUnseen = !cur || lc(cur.file) !== f || document.hidden;
+    if (!running && wasRunning && isUnseen) {
       const done = new Set(get().done);
       done.add(f);
       saveSet(K_DONE, done);
       patch.done = done;
+      const targetSess = prevSess || (cur && lc(cur.file) === f ? cur : null);
+      const sessTitle = targetSess?.title || "后台会话";
+      const sessFile = targetSess?.file || f;
+      const sessCwd = targetSess?.cwd || "";
+      dispatchAttentionNotify({
+        kind: "done",
+        title: `会话已完成 · ${sessTitle}`,
+        body: sessCwd ? `${projectName(sessCwd)} · 点击返回查看结果` : "点击查看最新回复",
+        tag: `done-${f}`,
+        onClick: () => {
+          void get().openSessionByFile(sessFile);
+        },
+      });
     }
     set(patch);
   }
@@ -434,6 +469,17 @@ export const useStore = create<State>((set, get) => {
         set({ defaultBackend: b });
       }
     },
+    setDraftWorktree(enabled, name) {
+      const cur = get().current;
+      if (!cur || !cur._draft) return;
+      set({
+        current: {
+          ...cur,
+          _worktree: enabled,
+          _worktreeName: name !== undefined ? name : cur._worktreeName,
+        },
+      });
+    },
     uiReqs: [],
     toasts: [],
     statuses: {},
@@ -442,6 +488,23 @@ export const useStore = create<State>((set, get) => {
     infoTab: (localStorage.getItem("pd-next-info-tab") as "info" | "diff" | "activity" | "teams") || "diff",
     traces: [],
     diffRefreshTick: 0,
+    worktreeTick: 0,
+    bumpWorktreeTick() {
+      set({ worktreeTick: get().worktreeTick + 1, diffRefreshTick: get().diffRefreshTick + 1 });
+    },
+    dismissDone(file) {
+      const k = lc(file);
+      const done = new Set(get().done);
+      if (done.delete(k)) {
+        saveSet(K_DONE, done);
+        set({ done });
+      }
+    },
+    clearAllDone() {
+      const empty = new Set<string>();
+      saveSet(K_DONE, empty);
+      set({ done: empty });
+    },
     needPair: false,
     authVersion: 0,
     pairReqs: [],
@@ -574,17 +637,45 @@ export const useStore = create<State>((set, get) => {
     async loadAll() {
       set({ loadingSessions: true });
       try {
-        // 归档表、自定义项目列表与可用 CLI 后端并行读取
-        const [a, p, b, sessions] = await Promise.all([
+        // 归档表、自定义项目列表、可用 CLI 后端与挂起的待处理事项并行读取
+        const [a, p, b, att, sessions] = await Promise.all([
           api<{ files: string[] }>("/archived").catch(() => ({ files: [] as string[] })),
           api<{ projects: string[] }>("/projects").catch(() => ({ projects: [] as string[] })),
           api<{ backends: BackendInfo[] }>("/backends").catch(() => ({ backends: [] as BackendInfo[] })),
+          api<{
+            uiReqs?: Array<Record<string, unknown>>;
+            pairReqs?: Array<{ id: string; name: string; ip: string; createdAt: number }>;
+          }>("/attention").catch(() => ({ uiReqs: [], pairReqs: [] })),
           fetchSessions(),
         ]);
+        const hydratedUi: UiReq[] = (att.uiReqs || [])
+          .filter((x) => x && x.id && x.file)
+          .map((x) => ({
+            id: String(x.id),
+            file: lc(String(x.file)),
+            src: String(x.file),
+            cwd: String(x.cwd || ""),
+            method: String(x.method || "confirm"),
+            title: x.title ? String(x.title) : undefined,
+            message: x.message ? String(x.message) : undefined,
+            options: Array.isArray(x.options) ? x.options.map(String) : undefined,
+            placeholder: x.placeholder ? String(x.placeholder) : undefined,
+            prefill: x.prefill ? String(x.prefill) : undefined,
+            createdAt: typeof x.createdAt === "number" ? x.createdAt : Date.now(),
+          }));
+        const existingIds = new Set(get().uiReqs.map((x) => x.id));
+        const mergedUi = [...get().uiReqs, ...hydratedUi.filter((x) => !existingIds.has(x.id))];
+        const existingPairIds = new Set(get().pairReqs.map((x) => x.id));
+        const mergedPairs = [
+          ...get().pairReqs,
+          ...(att.pairReqs || []).filter((x) => x?.id && !existingPairIds.has(x.id)),
+        ];
         set({
           archived: new Set((a.files || []).map(lc)),
           projects: p.projects || [],
           backends: b.backends || [],
+          uiReqs: mergedUi,
+          pairReqs: mergedPairs,
           sessions,
           needPair: false,
           error: null,
@@ -828,7 +919,7 @@ export const useStore = create<State>((set, get) => {
       }
     },
 
-    startNewSession(cwd) {
+    startNewSession(cwd, opts) {
       const clean = cwd.trim();
       if (!clean) return;
       const prev = get().current;
@@ -851,11 +942,13 @@ export const useStore = create<State>((set, get) => {
         id: "",
         file: "",
         cwd: clean,
-        title: "新会话",
+        title: opts?.worktree ? "新隔离会话 (Worktree)" : "新会话",
         mtime_ms: Date.now(),
         size: 0,
         backend: get().defaultBackend || "pi",
         _draft: true,
+        _worktree: !!opts?.worktree,
+        _worktreeName: opts?.worktreeName || "",
       };
       document.title = "新会话 · Fries";
       // 同项目下沿用模型与思考档位，跨项目时仍保留用户偏好或等后端默认
@@ -1040,11 +1133,25 @@ export const useStore = create<State>((set, get) => {
         };
         if (!get().pairReqs.some((x) => x.id === req.id)) {
           set({ pairReqs: [...get().pairReqs, req] });
+          dispatchAttentionNotify({
+            kind: "pair",
+            title: "新设备请求配对",
+            body: `${req.name} (${req.ip || "局域网"}) 正在等待你批准`,
+            tag: `pair-${req.id}`,
+          });
         }
         return;
       }
       if (t === "pair_resolved" && ev.id) {
         set({ pairReqs: get().pairReqs.filter((x) => x.id !== String(ev.id)) });
+        return;
+      }
+      if (t === "extension_ui_resolved" && ev.id) {
+        set({ uiReqs: get().uiReqs.filter((x) => x.id !== String(ev.id)) });
+        return;
+      }
+      if (t === "acp_commands_updated") {
+        invalidateCommandCache(undefined, ev.backend ? String(ev.backend) : undefined);
         return;
       }
 
@@ -1157,9 +1264,25 @@ export const useStore = create<State>((set, get) => {
             options: Array.isArray(ev.options) ? ev.options.map(String) : undefined,
             placeholder: ev.placeholder,
             prefill: ev.prefill,
+            createdAt: Date.now(),
           };
           set({ uiReqs: [...get().uiReqs, r] });
-          if (!cur || lc(cur.file) !== f) get().toast("另一个会话的扩展在等你回答：" + (r.title || method));
+          const sessTitle =
+            get().sessions.find((x) => lc(x.file) === f)?.title ||
+            (cur && lc(cur.file) === f ? cur.title : "") ||
+            projectName(r.cwd || "");
+          if (!cur || lc(cur.file) !== f) {
+            get().toast(`需要确认（${sessTitle || "后台会话"}）：${r.title || method}`, "warning");
+          }
+          dispatchAttentionNotify({
+            kind: "approval",
+            title: `需要你的确认 · ${sessTitle || "Fries"}`,
+            body: stripAnsi(r.title || r.message || method),
+            tag: `ui-${r.id}`,
+            onClick: () => {
+              void get().openSessionByFile(r.src);
+            },
+          });
         } else if (method === "notify") {
           const clean = stripAnsi(String(ev.message || ""));
           const ntype = String(ev.notifyType || "info");
@@ -1384,10 +1507,13 @@ export const useStore = create<State>((set, get) => {
       const rpcImages = toRpcImages(images);
       const localContent = buildUserContent(body, images);
 
-      // 草稿会话首次发送：先向后端 /new 申请真实会话文件，再无缝切入 /prompt
+      // 草稿会话首次发送：若开启隔离 Worktree 则先创建独立工作目录，再向后端 /new 申请真实会话文件并无缝切入 /prompt
       if (cur._draft || !cur.file) {
-        const draftCwd = cur.cwd;
+        const origDraftCwd = cur.cwd;
+        let draftCwd = origDraftCwd;
         const draftBackend = cur.backend || "pi";
+        const useWorktree = !!cur._worktree;
+        const wtName = (cur._worktreeName || "").trim();
         const st = get().sstate;
         const localUserMsg: PiMessage = { role: "user", content: localContent, _local: true };
         set({
@@ -1396,12 +1522,40 @@ export const useStore = create<State>((set, get) => {
           historyStart: 0,
           running: true,
           queued: [],
-          pending: draftBackend.startsWith("acp:") ? `正在启动 ${draftBackend.replace("acp:", "")}…` : "正在创建新会话…",
+          pending: useWorktree
+            ? "正在创建隔离 Git Worktree…"
+            : draftBackend.startsWith("acp:")
+              ? `正在启动 ${draftBackend.replace("acp:", "")}…`
+              : "正在创建新会话…",
           error: null,
         });
         let file = "";
         let realSession: SessionSummary;
         try {
+          if (useWorktree) {
+            const wtRes = await api<CreateWorktreeResult>("/worktree/create", {
+              cwd: origDraftCwd,
+              name: wtName || (body ? body.slice(0, 32) : "session"),
+              runSetup: true,
+            });
+            draftCwd = wtRes.worktree.path;
+            get().bumpWorktreeTick();
+            const copiedInfo =
+              wtRes.copiedFiles && wtRes.copiedFiles.length > 0
+                ? ` · 已同步 ${wtRes.copiedFiles.slice(0, 3).join("、")}${wtRes.copiedFiles.length > 3 ? " 等" : ""}`
+                : "";
+            get().toast(`已创建隔离 Worktree（${wtRes.worktree.branch}）${copiedInfo}`);
+            if (wtRes.setupError) {
+              get().toast(`Worktree 初始化脚本提示：${wtRes.setupError}`, "warning");
+            }
+            if (get().current?._draft) {
+              set({
+                pending: draftBackend.startsWith("acp:")
+                  ? `正在启动 ${draftBackend.replace("acp:", "")}…`
+                  : "正在创建新会话…",
+              });
+            }
+          }
           const r = await api<{
             state?: {
               sessionFile?: string;
@@ -1444,7 +1598,9 @@ export const useStore = create<State>((set, get) => {
             }).catch(() => {});
           }
           const nextSessions = [realSession, ...get().sessions.filter((x) => lc(x.file) !== f)];
-          const stillOnDraft = get().current?._draft && lc(get().current?.cwd || "") === lc(draftCwd);
+          const stillOnDraft =
+            get().current?._draft &&
+            (lc(get().current?.cwd || "") === lc(origDraftCwd) || lc(get().current?.cwd || "") === lc(draftCwd));
           if (stillOnDraft) {
             document.title = title + " · Fries";
             set({

@@ -9,52 +9,58 @@ export interface Cmd {
   source: string;
 }
 
-// 按「后端 + 项目」缓存；/commands 可能需要等后端冷启动，失败时清掉缓存允许重试
-const cache = new Map<string, Promise<Cmd[]>>();
+// 按「后端 + 项目」缓存；ACP 后端响应极快，采用 5 秒软过期以实时感知磁盘新建/修改的 SKILL.md
+const ACP_CACHE_TTL_MS = 5_000;
+const cache = new Map<string, { at: number; promise: Promise<Cmd[]> }>();
+const listeners = new Set<() => void>();
 
 export function invalidateCommandCache(cwd?: string, backend?: string) {
   if (!cwd && !backend) {
     cache.clear();
-    return;
+  } else {
+    for (const k of Array.from(cache.keys())) {
+      if (backend && !k.startsWith(`${backend}|`)) continue;
+      if (cwd && !k.endsWith(`|${cwd}`)) continue;
+      cache.delete(k);
+    }
   }
-  for (const k of Array.from(cache.keys())) {
-    if (backend && !k.startsWith(`${backend}|`)) continue;
-    if (cwd && !k.endsWith(`|${cwd}`)) continue;
-    cache.delete(k);
-  }
+  listeners.forEach((fn) => fn());
 }
 
 export function loadCommands(cwd: string, backend = "pi"): Promise<Cmd[]> {
   const key = `${backend}|${cwd}`;
-  let p = cache.get(key);
-  if (!p) {
-    p = api<unknown>(
-      "/commands?cwd=" + encodeURIComponent(cwd) + "&backend=" + encodeURIComponent(backend),
-    )
-      .then((r) => {
-        const raw = Array.isArray(r) ? r : ((r as { commands?: unknown[] })?.commands ?? []);
-        const list = (raw as Record<string, unknown>[])
-          .map((c) => ({
-            name: String(c.name || c.command || "").replace(/^\//, ""),
-            description: String(c.description || ""),
-            source: String(c.source || ""),
-          }))
-          .filter((c) => c.name);
-        if (backend === "pi" && !list.some((c) => c.name.toLowerCase() === "reload")) {
-          list.push({
-            name: "reload",
-            description: "重新加载扩展、技能、提示词与模型配置",
-            source: "builtin",
-          });
-        }
-        return list;
-      })
-      .catch((e) => {
-        cache.delete(key);
-        throw e;
-      });
-    cache.set(key, p);
+  const isAcp = backend.startsWith("acp:");
+  const existing = cache.get(key);
+  const now = Date.now();
+  if (existing && (!isAcp || now - existing.at < ACP_CACHE_TTL_MS)) {
+    return existing.promise;
   }
+  const p = api<unknown>(
+    "/commands?cwd=" + encodeURIComponent(cwd) + "&backend=" + encodeURIComponent(backend),
+  )
+    .then((r) => {
+      const raw = Array.isArray(r) ? r : ((r as { commands?: unknown[] })?.commands ?? []);
+      const list = (raw as Record<string, unknown>[])
+        .map((c) => ({
+          name: String(c.name || c.command || "").replace(/^\//, ""),
+          description: String(c.description || ""),
+          source: String(c.source || ""),
+        }))
+        .filter((c) => c.name);
+      if (backend === "pi" && !list.some((c) => c.name.toLowerCase() === "reload")) {
+        list.push({
+          name: "reload",
+          description: "重新加载扩展、技能、提示词与模型配置",
+          source: "builtin",
+        });
+      }
+      return list;
+    })
+    .catch((e) => {
+      cache.delete(key);
+      throw e;
+    });
+  cache.set(key, { at: now, promise: p });
   return p;
 }
 
@@ -68,20 +74,42 @@ export function cmdQueryOf(text: string, caret: number): string | null {
 export function useCommandList(cwd: string | undefined, query: string | null, backend = "pi") {
   const [all, setAll] = useState<Cmd[] | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [rev, setRev] = useState(0);
+  const wasOpenRef = useRef(false);
+
+  useEffect(() => {
+    const onInv = () => setRev((n) => n + 1);
+    listeners.add(onInv);
+    return () => {
+      listeners.delete(onInv);
+    };
+  }, []);
+
   useEffect(() => {
     setAll(null);
     setErr(null);
   }, [cwd, backend]);
+
+  const isOpen = query !== null;
   useEffect(() => {
-    if (query === null || !cwd || all || err) return;
+    const justOpened = isOpen && !wasOpenRef.current;
+    wasOpenRef.current = isOpen;
+    if (!isOpen || !cwd) return;
+    // 首次加载、收到后端刷新事件、或 ACP 面板重新打开时刷新（受 5s TTL 保护，无额外抖动）
+    if (!justOpened && all && rev === 0 && !backend.startsWith("acp:")) return;
     let alive = true;
     loadCommands(cwd, backend)
-      .then((l) => alive && setAll(l))
+      .then((l) => {
+        if (alive) {
+          setAll(l);
+          setErr(null);
+        }
+      })
       .catch((e) => alive && setErr(String((e as Error).message || e)));
     return () => {
       alive = false;
     };
-  }, [query, cwd, backend, all, err]);
+  }, [isOpen, cwd, backend, rev]);
   if (query === null) return { items: [] as Cmd[], loading: false, err: null as string | null };
   // 前缀匹配排前面，其余按包含匹配
   const items = (all || [])

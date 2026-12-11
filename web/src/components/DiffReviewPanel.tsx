@@ -6,6 +6,7 @@ import {
   ExternalLink,
   FileDiff,
   GitBranch,
+  GitMerge,
   Loader2,
   RefreshCw,
   RotateCcw,
@@ -15,6 +16,8 @@ import {
 import { api } from "../api";
 import { useStore } from "../store";
 import { useSide } from "../sidestore";
+import { WorktreeMergeModal } from "./WorktreeModal";
+import type { WorktreeEntry, WorktreeListResult } from "../types";
 
 interface GitResp {
   repo?: boolean;
@@ -60,11 +63,14 @@ function countDiffStats(diff: string): { add: number; del: number } {
 export function DiffReviewPanel() {
   const current = useStore((s) => s.current);
   const diffRefreshTick = useStore((s) => s.diffRefreshTick);
+  const worktreeTick = useStore((s) => s.worktreeTick);
   const toast = useStore((s) => s.toast);
   const viewFile = useSide((s) => s.view);
 
   const cwd = current?.cwd || "";
   const [git, setGit] = useState<GitResp | null>(null);
+  const [wtList, setWtList] = useState<WorktreeListResult | null>(null);
+  const [mergeOpen, setMergeOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [diffs, setDiffs] = useState<Record<string, { loading: boolean; text?: string; error?: string }>>({});
@@ -97,8 +103,12 @@ export function DiffReviewPanel() {
     if (!cwd) return;
     setLoading(true);
     try {
-      const g = await api<GitResp>(`/git?cwd=${encodeURIComponent(cwd)}`);
+      const [g, w] = await Promise.all([
+        api<GitResp>(`/git?cwd=${encodeURIComponent(cwd)}`),
+        api<WorktreeListResult>(`/worktrees?cwd=${encodeURIComponent(cwd)}`).catch(() => null),
+      ]);
       setGit(g);
+      setWtList(w);
       // 如果有已展开的文件，同步刷新它的 diff
       const rootDir = g.root || cwd;
       const files = g.files || {};
@@ -128,8 +138,15 @@ export function DiffReviewPanel() {
   }, [cwd, refresh]);
 
   useEffect(() => {
-    if (diffRefreshTick > 0) void refresh();
-  }, [diffRefreshTick, refresh]);
+    if (diffRefreshTick > 0 || worktreeTick > 0) void refresh();
+  }, [diffRefreshTick, worktreeTick, refresh]);
+
+  const activeWorktree: WorktreeEntry | null = useMemo(() => {
+    if (!wtList?.repo || !wtList.worktrees?.length) return null;
+    const norm = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+    const curNorm = norm(git?.root || cwd);
+    return wtList.worktrees.find((w) => norm(w.path) === curNorm) || null;
+  }, [wtList, git?.root, cwd]);
 
   const entries = useMemo(() => {
     const f = git?.files || {};
@@ -235,6 +252,25 @@ export function DiffReviewPanel() {
         </div>
       </div>
 
+      {activeWorktree && !activeWorktree.main && (
+        <div className="wb-wt-bar">
+          <div className="min-w-0 flex-1 flex items-center gap-1.5 text-[11px]">
+            <GitBranch size={11} className="shrink-0 text-emerald-400" />
+            <span className="truncate font-medium text-fg">隔离 Worktree</span>
+            {activeWorktree.ahead > 0 && <span className="wt-tag ahead">+{activeWorktree.ahead} 提交</span>}
+          </div>
+          <button
+            type="button"
+            className="wb-mini-btn primary"
+            title={`合并 ${activeWorktree.branch} 回 ${wtList?.mainBranch || "main"} 或清理`}
+            onClick={() => setMergeOpen(true)}
+          >
+            <GitMerge size={11} />
+            <span>合并 / 清理</span>
+          </button>
+        </div>
+      )}
+
       {entries.length === 0 ? (
         <div className="wb-empty">
           <Check size={20} className="text-emerald-400/80 mb-1.5" />
@@ -333,6 +369,16 @@ export function DiffReviewPanel() {
             );
           })}
         </div>
+      )}
+
+      {mergeOpen && activeWorktree && (
+        <WorktreeMergeModal
+          repoCwd={wtList?.mainRoot || rootDir}
+          worktree={activeWorktree}
+          mainBranch={wtList?.mainBranch || "main"}
+          onClose={() => setMergeOpen(false)}
+          onDone={() => void refresh()}
+        />
       )}
     </div>
   );

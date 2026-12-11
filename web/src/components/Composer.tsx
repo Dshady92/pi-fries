@@ -3,7 +3,7 @@ import { TodoPanel } from "./TodoPanel";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ImageLightbox } from "./ImageLightbox";
 import { CmdPalette, cmdQueryOf, useCommandList } from "./CmdPalette";
-import { ArrowUp, Brain, Check, ChevronDown, CornerDownRight, Cpu, ImagePlus, Link2, Loader2, Search, Shield, SlidersHorizontal, Square, Terminal, Undo2, X } from "lucide-react";
+import { ArrowUp, Brain, Check, ChevronDown, CornerDownRight, Cpu, GitBranchPlus, ImagePlus, Link2, Loader2, Search, Shield, SlidersHorizontal, Square, Terminal, Undo2, X } from "lucide-react";
 import { api } from "../api";
 import { formatSessionRefBlock, parseExtensionStatus, parseSessionRefs, projectKey, projectName, relTime } from "../lib/format";
 import { collectImageFiles, extractClipboardImages, MAX_ATTACH_IMAGES, type ImageAttachment } from "../lib/images";
@@ -678,10 +678,80 @@ function Pickers() {
   return (
     <span className="pickers">
       {backends.length > 1 && <BackendPicker />}
+      {current?._draft && <DraftWorktreePicker />}
       <ModelPicker />
       {showThinking && <ThinkingPicker />}
       {isAcp && <ModePicker />}
     </span>
+  );
+}
+
+function DraftWorktreePicker() {
+  const current = useStore((s) => s.current);
+  const setDraftWorktree = useStore((s) => s.setDraftWorktree);
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  useClickOutside(rootRef, open, () => setOpen(false));
+
+  if (!current?._draft) return null;
+  const enabled = !!current._worktree;
+  const name = current._worktreeName || "";
+
+  return (
+    <div className="dpick" ref={rootRef}>
+      <button
+        type="button"
+        className={"dpick-trigger" + (enabled ? " wt-on" : "") + (open ? " open" : "")}
+        title={
+          enabled
+            ? `已开启隔离 Git Worktree${name ? `（${name}）` : ""}：发送首条消息时自动建分支并同步 .worktreeinclude`
+            : "开启后，本会话将在独立 Git Worktree 中运行，避免与主工作区冲突"
+        }
+        onClick={() => {
+          if (!enabled) {
+            setDraftWorktree(true);
+            setOpen(true);
+          } else {
+            setOpen((v) => !v);
+          }
+        }}
+      >
+        <GitBranchPlus size={12} className={"shrink-0 " + (enabled ? "text-emerald-400" : "text-fg-3")} />
+        <span className="dpick-label">{enabled ? (name ? `WT · ${name}` : "隔离 Worktree") : "主工作区"}</span>
+      </button>
+      {open && (
+        <div className="dpick-menu wt-draft-menu">
+          <div className="dpick-group">会话工作区隔离</div>
+          <div className="p-2.5 flex flex-col gap-2">
+            <label className="wt-check-row">
+              <input
+                type="checkbox"
+                checked={enabled}
+                onChange={(e) => setDraftWorktree(e.target.checked)}
+              />
+              <span>自动创建独立 Git Worktree 分支</span>
+            </label>
+            {enabled && (
+              <input
+                className="wt-msg-input"
+                value={name}
+                onChange={(e) => setDraftWorktree(true, e.target.value)}
+                placeholder="分支任务名（可选，如 fix-auth）"
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    setOpen(false);
+                  }
+                }}
+              />
+            )}
+            <div className="text-[10.5px] text-fg-3 leading-relaxed">
+              发送首条消息时自动建 Worktree 并同步 <code className="font-mono">.worktreeinclude</code>（默认拷贝 <code className="font-mono">.env*</code>）及可选初始化脚本。
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
   );
 }
 

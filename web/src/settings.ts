@@ -359,6 +359,12 @@ export interface UserSettings {
   density: Density;
   motion: MotionMode;
   showMinimap: boolean;
+  /** 桌面/浏览器系统通知（权限审批、后台完成、团队审阅） */
+  desktopNotify: boolean;
+  /** 轻提示音（Web Audio 合成，无需外部音频文件） */
+  notifySound: boolean;
+  /** 仅在窗口处于后台时触发系统通知 */
+  notifyOnlyHidden: boolean;
   customCss: string;
   /** 按 CLI 后端记录不展示在对话模型选择器中的模型键（格式: `${provider}|${id}`） */
   hiddenModels: Record<string, string[]>;
@@ -383,6 +389,9 @@ export const DEFAULT_SETTINGS: UserSettings = {
   density: "comfortable",
   motion: "full",
   showMinimap: true,
+  desktopNotify: true,
+  notifySound: true,
+  notifyOnlyHidden: false,
   customCss: "",
   hiddenModels: {},
 };

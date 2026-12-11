@@ -25,6 +25,7 @@ import { useTeamStore } from "./teamstore";
 import { useSettings } from "./settings";
 import { wsUrl } from "./api";
 import { displayCwd, projectName, relTime } from "./lib/format";
+import { syncDocumentBadge } from "./lib/notify";
 import { Sidebar } from "./components/Sidebar";
 import { AddProjectModal } from "./components/AddProjectModal";
 import { SettingsModal } from "./components/SettingsModal";
@@ -57,6 +58,10 @@ export default function App() {
   const opening = useStore((s) => s.opening);
   const error = useStore((s) => s.error);
   const running = useStore((s) => s.running);
+  const uiReqs = useStore((s) => s.uiReqs);
+  const pairReqs = useStore((s) => s.pairReqs);
+  const done = useStore((s) => s.done);
+  const dismissDone = useStore((s) => s.dismissDone);
   const pending = useStore((s) => s.pending);
   const liveTools = useStore((s) => s.liveTools);
   const infoOpen = useStore((s) => s.infoOpen);
@@ -138,6 +143,32 @@ export default function App() {
       .sort((a, b) => b.mtime_ms - a.mtime_ms)
       .slice(0, 4);
   }, [sessions, archived]);
+
+  const attentionCount = useMemo(() => {
+    const pendingTeams = teams.filter((t) => t.state === "review_pending" || t.state === "failed").length;
+    let unseenDone = 0;
+    const sessSet = new Set(sessions.map((s) => s.file.toLowerCase()));
+    for (const f of done) {
+      if (!archived.has(f) && sessSet.has(f)) unseenDone++;
+    }
+    return uiReqs.length + pairReqs.length + pendingTeams + unseenDone;
+  }, [uiReqs, pairReqs, teams, done, archived, sessions]);
+
+  // 实时同步浏览器/桌面窗口标题上的未读待处理徽标，并在切回前台时自动消除当前会话的未读态
+  useEffect(() => {
+    const base = current?.title ? `${current.title} · Fries` : "Fries";
+    syncDocumentBadge(base, attentionCount);
+  }, [current?.title, attentionCount]);
+
+  useEffect(() => {
+    const onVisible = () => {
+      if (!document.hidden && current?.file && !current._draft) {
+        dismissDone(current.file);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [current?.file, current?._draft, dismissDone]);
 
   useEffect(() => {
     loadAll();

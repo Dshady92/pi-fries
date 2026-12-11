@@ -1128,6 +1128,11 @@ impl AcpClient {
                 if !cmds.is_empty() {
                     *self.cached_commands.lock().await = cmds.clone();
                     save_commands_cache(&self.backend_id, &cmds);
+                    let _ = hub.send(json!({
+                        "type": "acp_commands_updated",
+                        "backend": self.backend_id,
+                        "cwd": self.cwd,
+                    }));
                 }
             }
             return;
@@ -1845,27 +1850,62 @@ impl AcpManager {
     }
 
     pub async fn list_commands(&self, backend_id: &str, cwd: &str) -> Vec<Value> {
-        // 1) 任意同后端存活进程内存缓存
+        let mut base: Vec<Value> = Vec::new();
+        let target_cwd = normalize_cwd(cwd);
+
+        // 1) 优先匹配同后端 + 同 cwd 的存活进程缓存，其次回退到任意同后端存活进程缓存
         {
             let g = self.clients.lock().await;
+            let mut fallback: Option<Vec<Value>> = None;
             for c in g.values() {
                 if c.is_alive() && c.backend_id == backend_id {
                     let cmds = c.cached_commands.lock().await.clone();
-                    if !cmds.is_empty() {
-                        return cmds;
+                    if cmds.is_empty() {
+                        continue;
+                    }
+                    if !target_cwd.is_empty() && normalize_cwd(&c.cwd) == target_cwd {
+                        base = cmds;
+                        break;
+                    }
+                    if fallback.is_none() {
+                        fallback = Some(cmds);
                     }
                 }
             }
+            if base.is_empty() {
+                if let Some(fb) = fallback {
+                    base = fb;
+                }
+            }
         }
+
         // 2) 全局磁盘缓存（~/.pi-desk/acp-commands-<backend>.json）
-        let cached = load_commands_cache(backend_id);
-        if !cached.is_empty() {
-            return cached;
+        if base.is_empty() {
+            let cached = load_commands_cache(backend_id);
+            if !cached.is_empty() {
+                base = cached;
+            }
         }
+
         // 2.5) Antigravity 草稿态预置原生斜杠命令（零冷启动延迟）
-        if backend_id == "acp:agy" {
-            return default_agy_slash_commands();
+        if base.is_empty() && backend_id == "acp:agy" {
+            base = default_agy_slash_commands();
         }
+
+        // 2.8) 对 Antigravity 实时扫描磁盘自定义 skills（项目 .agents/skills + 全局 ~/.gemini/config/skills & ~/.agents/skills）
+        // 避免新建/修改 SKILL.md 后被旧缓存遮蔽
+        if backend_id == "acp:agy" {
+            let cwd_owned = cwd.to_string();
+            let disk_skills = tokio::task::spawn_blocking(move || scan_agy_disk_skills(&cwd_owned))
+                .await
+                .unwrap_or_default();
+            return merge_agy_disk_skills(base, disk_skills);
+        }
+
+        if !base.is_empty() {
+            return base;
+        }
+
         // 3) 首次冷探测：拉起进程并建一次空会话触发 available_commands_update
         if !cwd.trim().is_empty() {
             if let Ok(client) = self.get_or_spawn(backend_id, cwd).await {
@@ -2350,5 +2390,224 @@ impl AcpManager {
             c.kill().await;
         }
         self.clients.lock().await.clear();
+    }
+}
+
+
+// ---------- Antigravity 自定义 Skill 实时发现 ----------
+
+fn strip_yaml_quotes(s: &str) -> String {
+    let t = s.trim();
+    if t.len() >= 2
+        && ((t.starts_with('"') && t.ends_with('"')) || (t.starts_with('\'') && t.ends_with('\'')))
+    {
+        t[1..t.len() - 1].to_string()
+    } else {
+        t.to_string()
+    }
+}
+
+/// 解析 SKILL.md 顶部 YAML frontmatter 中的 name 与 description（支持 `>-` / `|` 多行块）
+fn parse_skill_frontmatter(raw: &str, fallback_name: &str) -> (String, String) {
+    let text = raw.trim_start_matches('\u{feff}').replace("\r\n", "\n");
+    let mut lines = text.lines();
+    if lines.next().map(|l| l.trim()) != Some("---") {
+        return (fallback_name.to_string(), String::new());
+    }
+    let mut fm_lines: Vec<&str> = Vec::new();
+    let mut closed = false;
+    for l in lines {
+        if l.trim() == "---" {
+            closed = true;
+            break;
+        }
+        fm_lines.push(l);
+    }
+    if !closed {
+        return (fallback_name.to_string(), String::new());
+    }
+
+    let mut name = String::new();
+    let mut desc = String::new();
+    let mut i = 0usize;
+    while i < fm_lines.len() {
+        let line = fm_lines[i];
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            i += 1;
+            continue;
+        }
+        if let Some((k, v)) = trimmed.split_once(':') {
+            let key = k.trim();
+            let val = v.trim();
+            if key == "name" {
+                let parsed = strip_yaml_quotes(val);
+                if !parsed.is_empty() {
+                    name = parsed;
+                }
+                i += 1;
+                continue;
+            }
+            if key == "description" {
+                if matches!(val, ">" | ">-" | ">+" | "|" | "|-" | "|+") {
+                    let mut buf: Vec<String> = Vec::new();
+                    i += 1;
+                    while i < fm_lines.len() {
+                        let next = fm_lines[i];
+                        if next.starts_with(' ') || next.starts_with('\t') {
+                            let part = next.trim();
+                            if !part.is_empty() {
+                                buf.push(part.to_string());
+                            }
+                            i += 1;
+                        } else if next.trim().is_empty() {
+                            i += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    desc = buf.join(" ");
+                    continue;
+                } else {
+                    desc = strip_yaml_quotes(val);
+                    i += 1;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+
+    if name.is_empty() {
+        name = fallback_name.to_string();
+    }
+    (name, desc)
+}
+
+fn scan_skills_in_dir(dir: &Path, seen: &mut HashSet<String>, out: &mut Vec<Value>) {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut entries: Vec<_> = rd.flatten().collect();
+    entries.sort_by_key(|e| e.file_name());
+    for ent in entries {
+        let path = ent.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let skill_md = path.join("SKILL.md");
+        let Ok(raw) = fs::read_to_string(&skill_md) else {
+            continue;
+        };
+        let dir_name = ent.file_name().to_string_lossy().to_string();
+        let (name, desc) = parse_skill_frontmatter(&raw, &dir_name);
+        let clean_name = name.trim().trim_start_matches('/').to_string();
+        if clean_name.is_empty() {
+            continue;
+        }
+        let key = clean_name.to_lowercase();
+        if !seen.insert(key) {
+            continue;
+        }
+        out.push(json!({
+            "name": clean_name,
+            "description": desc.trim(),
+            "source": "skill",
+        }));
+    }
+}
+
+/// 按 Antigravity 官方发现规则实时扫描项目级与全局自建 skills
+fn scan_agy_disk_skills(cwd: &str) -> Vec<Value> {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out: Vec<Value> = Vec::new();
+
+    // 1. 项目级（从 cwd 向上扫描至包含 .git 的仓库根，最多 8 层）
+    let cwd_trimmed = cwd.trim();
+    if !cwd_trimmed.is_empty() {
+        let mut cur = Some(PathBuf::from(cwd_trimmed));
+        for _ in 0..8 {
+            let Some(dir) = cur.clone() else {
+                break;
+            };
+            if !dir.is_dir() {
+                break;
+            }
+            for folder in [".agents", ".agent", "_agents", "_agent"] {
+                scan_skills_in_dir(&dir.join(folder).join("skills"), &mut seen, &mut out);
+            }
+            if dir.join(".git").exists() {
+                break;
+            }
+            cur = dir.parent().map(|p| p.to_path_buf());
+        }
+    }
+
+    // 2. 全局目录：~/.gemini/config/skills 与 ~/.agents/skills
+    let home = std::env::var("USERPROFILE")
+        .or_else(|_| std::env::var("HOME"))
+        .unwrap_or_default();
+    if !home.trim().is_empty() {
+        let home_dir = PathBuf::from(home.trim());
+        scan_skills_in_dir(&home_dir.join(".gemini").join("config").join("skills"), &mut seen, &mut out);
+        scan_skills_in_dir(&home_dir.join(".agents").join("skills"), &mut seen, &mut out);
+    }
+
+    out
+}
+
+/// 将实时扫描出的自建 skills 合并到 AGY 命令列表（更新已有描述并标为 skill，追加新增 skill）
+fn merge_agy_disk_skills(mut base: Vec<Value>, disk_skills: Vec<Value>) -> Vec<Value> {
+    if disk_skills.is_empty() {
+        return base;
+    }
+    let mut index_by_name: HashMap<String, usize> = HashMap::new();
+    for (idx, item) in base.iter().enumerate() {
+        if let Some(n) = item.get("name").and_then(|x| x.as_str()) {
+            index_by_name.insert(n.trim().to_lowercase(), idx);
+        }
+    }
+    for sk in disk_skills {
+        let Some(name) = sk.get("name").and_then(|x| x.as_str()) else {
+            continue;
+        };
+        let key = name.trim().to_lowercase();
+        if let Some(&idx) = index_by_name.get(&key) {
+            base[idx] = sk;
+        } else {
+            index_by_name.insert(key, base.len());
+            base.push(sk);
+        }
+    }
+    base
+}
+
+#[cfg(test)]
+mod agy_skill_tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_skill_frontmatter_folded() {
+        let sample = "---\nname: demo-helper\ndescription: >-\n  Run a sample multi-step workflow for local development.\n---\n# body\n";
+        let (name, desc) = parse_skill_frontmatter(sample, "fallback");
+        assert_eq!(name, "demo-helper");
+        assert_eq!(desc, "Run a sample multi-step workflow for local development.");
+    }
+
+    #[test]
+    fn test_merge_agy_disk_skills() {
+        let base = vec![
+            json!({"name": "goal", "description": "run", "source": "agy"}),
+            json!({"name": "custom-a", "description": "old", "source": "agy"}),
+        ];
+        let disk = vec![
+            json!({"name": "custom-a", "description": "new desc", "source": "skill"}),
+            json!({"name": "custom-b", "description": "helper", "source": "skill"}),
+        ];
+        let merged = merge_agy_disk_skills(base, disk);
+        assert_eq!(merged.len(), 3);
+        assert_eq!(merged[1]["description"], "new desc");
+        assert_eq!(merged[1]["source"], "skill");
+        assert_eq!(merged[2]["name"], "custom-b");
     }
 }
