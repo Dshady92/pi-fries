@@ -119,7 +119,7 @@ export function useCommandList(cwd: string | undefined, query: string | null, ba
   return { items, loading: !all && !err, err };
 }
 
-const SRC: Record<string, string> = { builtin: "内置", skill: "技能", prompt: "模板", extension: "扩展", agy: "AGY", opencode: "OC", gemini: "GM" };
+const SRC: Record<string, string> = { builtin: "内置", skill: "技能", prompt: "模板", extension: "扩展", codex: "CDX", agy: "AGY", opencode: "OC", gemini: "GM" };
 
 function HighlightName({ name, query }: { name: string; query: string }) {
   if (!query) return <>/{name}</>;

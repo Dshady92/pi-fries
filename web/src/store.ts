@@ -290,6 +290,8 @@ function saveToBg(f: string, rt: SessionRuntime) {
 }
 
 export const useStore = create<State>((set, get) => {
+  let modelRequest = 0;
+  let loadingBackend = "";
   function clearDraftTimer(f: string) {
     const t = draftTimers.get(f);
     if (t) {
@@ -532,18 +534,23 @@ export const useStore = create<State>((set, get) => {
     async loadModels() {
       const cur = get().current;
       const targetBackend = cur?.backend || "pi";
-      if (!cur || get().modelsLoading) return;
+      if (!cur || loadingBackend === targetBackend) return;
       if (get().models.length && get().modelsBackend === targetBackend) return;
+      const request = ++modelRequest;
+      loadingBackend = targetBackend;
       set({ modelsLoading: true });
       try {
         const d = await api<{ models?: ModelInfo[] }>(
           "/models?cwd=" + encodeURIComponent(cur.cwd) + "&backend=" + encodeURIComponent(targetBackend),
         );
-        set({ models: d.models || [], modelsBackend: targetBackend });
+        if (modelRequest === request) set({ models: d.models || [], modelsBackend: targetBackend });
       } catch (e) {
-        get().toast("加载模型列表失败：" + (e as Error).message, "error");
+        if (modelRequest === request) get().toast("加载模型列表失败：" + (e as Error).message, "error");
       } finally {
-        set({ modelsLoading: false });
+        if (modelRequest === request) {
+          loadingBackend = "";
+          set({ modelsLoading: false });
+        }
       }
     },
 
@@ -556,6 +563,9 @@ export const useStore = create<State>((set, get) => {
       set({ sstate: { ...st, model: { provider, id, contextWindow: m?.contextWindow } } });
       if (cur && !cur._draft && cur.file && cur.file.startsWith("acp://")) {
         void api("/model", { cwd: cur.cwd, file: cur.file, provider, model: id }).catch((e) => {
+          if (get().current?.file === cur.file && get().sstate?.model?.id === id) {
+            set({ sstate: { ...get().sstate, model: st.model } });
+          }
           get().toast("切换模型失败：" + (e as Error).message, "error");
         });
       }
@@ -573,6 +583,9 @@ export const useStore = create<State>((set, get) => {
       set({ sstate: { ...st, mode } });
       if (cur && !cur._draft && cur.file && cur.file.startsWith("acp://")) {
         void api("/mode", { cwd: cur.cwd, file: cur.file, mode }).catch((e) => {
+          if (get().current?.file === cur.file && get().sstate?.mode === mode) {
+            set({ sstate: { ...get().sstate, mode: st.mode } });
+          }
           get().toast("切换权限模式失败：" + (e as Error).message, "error");
         });
       }
@@ -954,6 +967,7 @@ export const useStore = create<State>((set, get) => {
       // 同项目下沿用模型与思考档位，跨项目时仍保留用户偏好或等后端默认
       set({
         current: draft,
+        sstate: prev?.backend === draft.backend && draft.backend !== "acp:codex" ? get().sstate : null,
         collapsed: c,
         opening: false,
         loadingOlder: false,
@@ -1167,7 +1181,7 @@ export const useStore = create<State>((set, get) => {
             id: `tr-${now}-${++traceSeq}`,
             file: sess?.file || String(ev.file || f),
             title: sess?.title || "(新会话)",
-            backend: sess?.backend || (String(ev.file || "").startsWith("acp://") ? "acp:agy" : "pi"),
+            backend: sess?.backend || String(ev.file || "").match(/^acp:\/\/([^/]+)\//)?.[1] || "pi",
             cwd: sess?.cwd || String(ev.cwd || cur?.cwd || ""),
             model: modelStr,
             startedAt: now,
@@ -1587,7 +1601,7 @@ export const useStore = create<State>((set, get) => {
             modes: r?.state?.modes || st?.modes,
           };
           if (draftBackend.startsWith("acp:") && st?.mode && st.mode !== r?.state?.mode) {
-            void api("/mode", { cwd: draftCwd, file, mode: st.mode }).catch(() => {});
+            await api("/mode", { cwd: draftCwd, file, mode: st.mode });
           }
           if (draftBackend.startsWith("acp:") && st?.model?.id && st.model.id !== r?.state?.model?.id) {
             await api("/model", {
@@ -1595,7 +1609,7 @@ export const useStore = create<State>((set, get) => {
               file,
               provider: st.model.provider || draftBackend,
               model: st.model.id,
-            }).catch(() => {});
+            });
           }
           const nextSessions = [realSession, ...get().sessions.filter((x) => lc(x.file) !== f)];
           const stillOnDraft =
@@ -1637,7 +1651,7 @@ export const useStore = create<State>((set, get) => {
           setTimeout(() => get().refreshSessions(), 1200);
         } catch (e) {
           const msg = "创建会话失败：" + (e as Error).message;
-          if (file) {
+          if (file && (get().current?.file === file || bg.has(lc(file)))) {
             const f = lc(file);
             setSessionRunning(f, false);
             const rt = readRuntime(f);

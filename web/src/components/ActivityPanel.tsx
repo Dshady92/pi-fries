@@ -39,6 +39,7 @@ function fmtClock(ts: number): string {
 
 function backendShort(backend?: string): string {
   if (!backend || backend === "pi") return "PI";
+  if (backend === "acp:codex") return "CDX";
   if (backend === "acp:agy") return "AGY";
   if (backend === "acp:opencode") return "OC";
   if (backend === "acp:gemini") return "GM";

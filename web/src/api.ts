@@ -88,7 +88,7 @@ export function wsUrl(): string {
   return withToken(proto + "//" + location.host + "/ws");
 }
 
-/** 将本地图片路径（支持 file:///D:/...、file://localhost/...、~/...、D:\... 或相对路径）转为受鉴权的 /api/media URL */
+/** 将本地图片路径（支持文件 URI、绝对路径和相对路径）转为受鉴权的 /api/media URL */
 export function mediaUrl(localPath: string, cwd?: string): string {
   let clean = (localPath || "").trim().replace(/^<|>$/g, "");
   if (/^file:\/\/localhost\//i.test(clean)) clean = clean.replace(/^file:\/\/localhost\//i, "");

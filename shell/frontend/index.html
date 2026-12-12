@@ -4,17 +4,20 @@
 <meta charset="utf-8" />
 <title>Fries</title>
 <style>
-  html,body{margin:0;height:100%;background:#000;color:#a3abb8;font:13px/1.6 "Segoe UI","Microsoft YaHei",sans-serif}
-  .box{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px}
-  .dot{width:8px;height:8px;border-radius:50%;background:#3b82f6;animation:b 1s infinite alternate}
-  @keyframes b{from{opacity:.25}to{opacity:1}}
-  .err{color:#f87171;max-width:560px;text-align:center;white-space:pre-wrap}
+  :root{color-scheme:light dark;--canvas:#fff;--ink:#1d1d1f;--accent:#0066cc;--error:#b42318}
+  @media(prefers-color-scheme:dark){:root{--canvas:#111113;--ink:#f5f5f7;--accent:#70baff;--error:#ff897e}}
+  html,body{margin:0;height:100%;background:var(--canvas);color:var(--ink);font:14px/1.6 system-ui,"Microsoft YaHei",sans-serif}
+  .box{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px}
+  .dot{width:24px;height:24px;border:3px solid color-mix(in srgb,var(--ink) 12%,transparent);border-top-color:var(--accent);border-radius:50%}
+  @media(prefers-reduced-motion:no-preference){.dot{animation:spin .8s linear infinite}}
+  @keyframes spin{to{transform:rotate(360deg)}}
+  .err{color:var(--error);max-width:560px;text-align:center;white-space:pre-wrap}
 </style>
 </head>
 <body>
 <div class="box">
   <div class="dot" id="dot"></div>
-  <div id="msg">正在启动 Fries…</div>
+  <div id="msg" role="status">正在启动 Fries…</div>
 </div>
 <script>
   // 壳在 host 起不来时调用

@@ -137,13 +137,18 @@ function ThemeTile({
     <button
       type="button"
       className={"theme-tile" + (active ? " on" : "")}
+      aria-pressed={active}
       title={`${t.name} · ${t.desc}`}
       onClick={onPick}
     >
-      <div className="theme-swatch" style={{ background: bg }}>
-        <div className="theme-swatch-side" style={{ background: panel }} />
+      <div className="theme-swatch" aria-hidden style={{ background: bg, color: t.vars["--color-fg"] }}>
+        <div className="theme-swatch-side" style={{ background: panel }}>
+          <span style={{ background: accent }} />
+          <span />
+          <span />
+        </div>
         <div className="theme-swatch-main">
-          <span className="theme-swatch-bubble" style={{ background: userBg }} />
+          <span className="theme-swatch-bubble" style={{ background: userBg }}>Aa</span>
           <div className="theme-swatch-bar">
             <span className="theme-swatch-pill" style={{ background: t.vars["--color-fg-2"] }} />
             <span className="theme-swatch-dot" style={{ background: accent }} />
@@ -236,7 +241,7 @@ export function SettingsModal() {
           </span>
           <div className="min-w-0 flex-1">
             <div className="modal-title">偏好设置</div>
-            <div className="modal-sub">融合 pi-web 低疲劳护眼色板与 T3 Code 变量系统，所有改动实时生效</div>
+            <div className="modal-sub">外观设置会实时生效并自动保存</div>
           </div>
           <button type="button" className="icon-btn" title="关闭 (Esc)" onClick={() => setOpen(false)}>
             <X size={15} />
@@ -325,10 +330,10 @@ export function SettingsModal() {
               <>
                 <section className="settings-sec">
                   <div className="settings-sec-title">
-                    <span>主题配色（参考 pi-web）</span>
+                    <span>主题配色</span>
                   </div>
                   <div className="settings-sec-desc">
-                    色卡左侧为侧栏、右上为消息气泡、右下圆点为强调色；切换主题会自动重置自定义纯色背景冲突
+                    切换主题会重置自定义强调色和自定义纯色背景。
                   </div>
 
                   <button
@@ -338,7 +343,7 @@ export function SettingsModal() {
                   >
                     <span className="inline-flex items-center gap-2 text-[12.5px] font-medium text-fg">
                       <Monitor size={14} style={{ color: "var(--color-accent)" }} />
-                      <span>跟随系统明暗（自动切换「石墨暗灰 / 纯净浅白」）</span>
+                      <span>跟随系统明暗（深空灰 / 云瓷白）</span>
                     </span>
                     {settings.theme === "system" && <Check size={14} style={{ color: "var(--color-accent)" }} />}
                   </button>
@@ -366,7 +371,7 @@ export function SettingsModal() {
 
                   <div className="theme-group-label">
                     <Sun size={11} />
-                    <span>浅色纸感主题 · {lightThemes.length}</span>
+                    <span>浅色主题 · {lightThemes.length}</span>
                   </div>
                   <div className="theme-grid">
                     {lightThemes.map((t) => (

@@ -230,9 +230,43 @@ pub fn command_available(cmd: &str) -> bool {
     false
 }
 
-/// 加载内置 + ~/.pi-desk/backends.json 自定义的 ACP 后端配置
-pub fn load_acp_specs() -> Vec<AcpSpec> {
-    let mut specs = vec![
+pub const CODEX: &str = "acp:codex";
+
+fn codex_adapter_entry(package: &Path) -> Option<PathBuf> {
+    let manifest = fs::read(package.join("package.json")).ok()?;
+    let meta: Value = serde_json::from_slice(&manifest).ok()?;
+    let bin = &meta["bin"];
+    let entry = Path::new(bin.as_str().or_else(|| bin["codex-acp"].as_str())?);
+    if !entry.components().all(|c| {
+        matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir)
+    }) {
+        return None;
+    }
+    let path = std::path::absolute(package.join(entry)).ok()?;
+    path.is_file().then_some(path)
+}
+
+pub fn builtin_acp_specs() -> Vec<AcpSpec> {
+    // 直接用 Node 启动锁定版本的适配器，避免在 Windows 上依赖 shell 或 npm 的 .cmd 包装。
+    let adapter = crate::web_dir().parent().and_then(|web| {
+        codex_adapter_entry(&web.join("node_modules/@agentclientprotocol/codex-acp"))
+    });
+    let (command, args) = if let Some(entry) = adapter {
+        (
+            std::env::var("PI_DESK_NODE").unwrap_or_else(|_| "node".into()),
+            vec![entry.to_string_lossy().into_owned()],
+        )
+    } else {
+        ("codex-acp".to_string(), Vec::new())
+    };
+    vec![
+        AcpSpec {
+            id: CODEX.into(),
+            name: "Codex CLI".into(),
+            short_name: "CDX".into(),
+            command,
+            args,
+        },
         AcpSpec {
             id: "acp:agy".into(),
             name: "Antigravity (agy)".into(),
@@ -254,8 +288,12 @@ pub fn load_acp_specs() -> Vec<AcpSpec> {
             command: "gemini".into(),
             args: vec!["--experimental-acp".into()],
         },
-    ];
+    ]
+}
 
+/// 加载内置 + ~/.pi-desk/backends.json 自定义的 ACP 后端配置
+pub fn load_acp_specs() -> Vec<AcpSpec> {
+    let mut specs = builtin_acp_specs();
     let cfg_path = pi_desk_home().join("backends.json");
     if let Ok(raw) = fs::read_to_string(&cfg_path) {
         if let Ok(v) = serde_json::from_str::<Value>(&raw) {
@@ -1020,7 +1058,7 @@ impl AcpClient {
         });
 
         // ACP initialize 握手
-        let _ = client
+        if let Err(error) = client
             .rpc(
                 "initialize",
                 json!({
@@ -1030,7 +1068,11 @@ impl AcpClient {
                 }),
                 30_000,
             )
-            .await?;
+            .await
+        {
+            client.kill().await;
+            return Err(error);
+        }
 
         Ok(client)
     }
@@ -1069,7 +1111,8 @@ impl AcpClient {
             Ok(Ok(v)) => {
                 if let Some(err) = v.get("error") {
                     let m = err
-                        .get("message")
+                        .pointer("/data/details")
+                        .or_else(|| err.get("message"))
                         .and_then(|x| x.as_str())
                         .unwrap_or("ACP 错误");
                     Err(m.to_string())
@@ -1449,6 +1492,19 @@ impl AcpClient {
         .await
     }
 
+    async fn probe_models(&self) -> Result<Vec<Value>, String> {
+        let state = self
+            .rpc("session/new", json!({ "cwd": self.cwd, "mcpServers": [] }), 30_000)
+            .await?;
+        let (_, available) = normalize_acp_models(&self.backend_id, state.get("models"));
+        if available.is_empty() {
+            return Err("ACP 未返回模型列表".into());
+        }
+        *self.cached_models.lock().await = available.clone();
+        save_models_cache(&self.backend_id, &available);
+        Ok(available)
+    }
+
     pub async fn kill(&self) {
         #[cfg(windows)]
         {
@@ -1692,6 +1748,7 @@ fn normalize_acp_models(backend_id: &str, raw: Option<&Value>) -> (Option<Value>
 pub struct AcpManager {
     /// key: "<backend_id>|<norm_cwd>"
     clients: Mutex<HashMap<String, Arc<AcpClient>>>,
+    starting: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     hub: broadcast::Sender<Value>,
 }
 
@@ -1699,6 +1756,7 @@ impl AcpManager {
     pub fn new(hub: broadcast::Sender<Value>) -> Self {
         Self {
             clients: Mutex::new(HashMap::new()),
+            starting: Mutex::new(HashMap::new()),
             hub,
         }
     }
@@ -1709,13 +1767,15 @@ impl AcpManager {
 
     pub async fn get_or_spawn(&self, backend_id: &str, cwd: &str) -> Result<Arc<AcpClient>, String> {
         let key = Self::client_key(backend_id, cwd);
-        {
-            let g = self.clients.lock().await;
-            if let Some(c) = g.get(&key) {
-                if c.is_alive() {
-                    return Ok(c.clone());
-                }
-            }
+        // 模型、命令和首条消息可能同时冷启动。只串行化同一项目和引擎的握手。
+        let gate = {
+            let mut gates = self.starting.lock().await;
+            gates.retain(|_, gate| Arc::strong_count(gate) > 1);
+            gates.entry(key.clone()).or_default().clone()
+        };
+        let _guard = gate.lock().await;
+        if let Some(c) = self.peek(backend_id, cwd).await {
+            return Ok(c);
         }
         let spec = load_acp_specs()
             .into_iter()
@@ -1786,7 +1846,23 @@ impl AcpManager {
         }))
     }
 
-    pub async fn list_models(&self, backend_id: &str, cwd: &str) -> Vec<Value> {
+    pub async fn list_models(&self, backend_id: &str, cwd: &str, refresh: bool) -> Vec<Value> {
+        // Codex 升级或切换账号后，旧会话中的列表不能代表当前可用模型。
+        // 有工作目录时优先读取当前进程的能力，探测失败再回退到磁盘缓存。
+        if backend_id == CODEX && !cwd.trim().is_empty() {
+            if let Ok(client) = self.get_or_spawn(backend_id, cwd).await {
+                if !refresh {
+                    let cached = client.cached_models.lock().await;
+                    if !cached.is_empty() {
+                        return cached.clone();
+                    }
+                }
+                if let Ok(models) = client.probe_models().await {
+                    return models;
+                }
+            }
+            return load_models_cache(backend_id);
+        }
         // 1) 任意同后端存活进程的内存缓存
         {
             let g = self.clients.lock().await;
@@ -1832,16 +1908,8 @@ impl AcpManager {
                 }
             } else if !cwd.trim().is_empty() {
                 if let Ok(client) = self.get_or_spawn(backend_id, cwd).await {
-                    if let Ok(res) = client
-                        .rpc("session/new", json!({ "cwd": cwd, "mcpServers": [] }), 30_000)
-                        .await
-                    {
-                        let (_, avail) = normalize_acp_models(backend_id, res.get("models"));
-                        if !avail.is_empty() {
-                            *client.cached_models.lock().await = avail.clone();
-                            save_models_cache(backend_id, &avail);
-                            return avail;
-                        }
+                    if let Ok(models) = client.probe_models().await {
+                        return models;
                     }
                 }
             }
@@ -1951,36 +2019,28 @@ impl AcpManager {
 
     pub async fn set_mode(&self, file: &str, cwd: &str, mode_id: &str) -> Result<(), String> {
         let (backend, sid) = parse_acp_file(file).ok_or("无效的 ACP 会话")?;
+        if let Some(c) = self.peek(&backend, cwd).await {
+            if c.loaded_sessions.lock().await.contains_key(&sid) {
+                c.rpc("session/set_mode", json!({ "sessionId": sid, "modeId": mode_id }), 15_000).await?;
+            }
+        }
         if let Some(mut sess) = load_stored_session(&backend, &sid) {
             sess.mode = Some(mode_id.to_string());
-            let _ = save_stored_session(&sess);
-        }
-        if let Some(c) = self.peek(&backend, cwd).await {
-            let _ = c
-                .rpc(
-                    "session/set_mode",
-                    json!({ "sessionId": sid, "modeId": mode_id }),
-                    15_000,
-                )
-                .await;
+            save_stored_session(&sess)?;
         }
         Ok(())
     }
 
     pub async fn set_model(&self, file: &str, cwd: &str, model_id: &str) -> Result<(), String> {
         let (backend, sid) = parse_acp_file(file).ok_or("无效的 ACP 会话")?;
+        if let Some(c) = self.peek(&backend, cwd).await {
+            if c.loaded_sessions.lock().await.contains_key(&sid) {
+                c.rpc("session/set_model", json!({ "sessionId": sid, "modelId": model_id }), 15_000).await?;
+            }
+        }
         if let Some(mut sess) = load_stored_session(&backend, &sid) {
             sess.model = Some(json!({ "provider": backend, "id": model_id, "contextWindow": 1_000_000 }));
-            let _ = save_stored_session(&sess);
-        }
-        if let Some(c) = self.peek(&backend, cwd).await {
-            let _ = c
-                .rpc(
-                    "session/set_model",
-                    json!({ "sessionId": sid, "modelId": model_id }),
-                    15_000,
-                )
-                .await;
+            save_stored_session(&sess)?;
         }
         Ok(())
     }
@@ -2185,6 +2245,41 @@ impl AcpManager {
         }
     }
 
+    // Codex 可报告一个不在可选列表中的默认模型，重复 set_model 会被拒绝。
+    // 恢复会话时以 CLI 返回的实际状态为准，权限恢复失败时不可继续执行。
+    async fn prepare_codex(
+        &self, client: &AcpClient, sid: &str, cwd: &str, requested: Option<&str>,
+    ) -> Result<(), String> {
+        let saved = load_stored_session(CODEX, sid).ok_or("找不到 Codex 会话")?;
+        let saved_id = saved.model.as_ref().and_then(|m| m["id"].as_str());
+        let target = requested.filter(|id| !id.is_empty()).or(saved_id);
+        let loaded = client.loaded_sessions.lock().await.contains_key(sid);
+        let restored = if !loaded {
+            let state = client.rpc("session/load", json!({
+                "sessionId": sid, "cwd": cwd, "mcpServers": load_acp_mcp_servers(),
+            }), 45_000).await?;
+            if let Some(mode) = saved.mode.as_deref() {
+                if state["modes"]["currentModeId"].as_str() != Some(mode) {
+                    client.rpc("session/set_mode", json!({ "sessionId": sid, "modeId": mode }), 15_000).await?;
+                }
+            }
+            Some(state)
+        } else {
+            None
+        };
+        let current = match &restored {
+            Some(state) => state["models"]["currentModelId"].as_str(),
+            None => saved_id,
+        };
+        if let Some(mid) = target.filter(|id| Some(*id) != current) {
+            client.rpc("session/set_model", json!({ "sessionId": sid, "modelId": mid }), 15_000).await?;
+        }
+        if !loaded {
+            client.loaded_sessions.lock().await.insert(sid.to_string(), true);
+        }
+        Ok(())
+    }
+
     /// 执行一轮 ACP prompt（应在后台 tokio::spawn 中调用，实时推送事件到 hub）
     /// 支持后台任务运行期间直接发送新消息不阻塞对话：
     /// 新 prompt 到达时先就地落盘并收尾上一轮已生成的中间回复，再发起新一轮 session/prompt，
@@ -2200,30 +2295,41 @@ impl AcpManager {
         let (backend, sid) = parse_acp_file(&file).ok_or("无效的 ACP 会话")?;
         let client = self.get_or_spawn(&backend, &cwd).await?;
 
-        // 若该进程尚未加载此 sessionId，尝试 session/load 恢复上下文（并自动透传 MCP）
-        let need_load = !client.loaded_sessions.lock().await.contains_key(&sid);
-        if need_load {
-            let mcp_servers = load_acp_mcp_servers();
-            let _ = client
-                .rpc("session/load", json!({ "sessionId": sid, "cwd": cwd, "mcpServers": mcp_servers }), 30_000)
-                .await;
-            client.loaded_sessions.lock().await.insert(sid.clone(), true);
-            if let Some(saved) = load_stored_session(&backend, &sid) {
-                if saved.auto_approve {
-                    client.auto_approve_sessions.lock().await.insert(sid.clone());
-                }
-                if let Some(saved_mode) = saved.mode {
-                    let _ = client
-                        .rpc("session/set_mode", json!({ "sessionId": sid, "modeId": saved_mode }), 10_000)
-                        .await;
+        if backend == CODEX {
+            if let Err(e) = self.prepare_codex(&client, &sid, &cwd, model_id.as_deref()).await {
+                let _ = self.hub.send(json!({
+                    "type": "extension_ui_request", "method": "notify", "notifyType": "error",
+                    "file": file, "cwd": cwd, "message": format!("Codex 会话准备失败：{e}"),
+                }));
+                let _ = self.hub.send(json!({ "type": "agent_end", "file": file, "cwd": cwd }));
+                return Err(e);
+            }
+        } else {
+            // 若该进程尚未加载此 sessionId，尝试 session/load 恢复上下文（并自动透传 MCP）
+            let need_load = !client.loaded_sessions.lock().await.contains_key(&sid);
+            if need_load {
+                let mcp_servers = load_acp_mcp_servers();
+                let _ = client
+                    .rpc("session/load", json!({ "sessionId": sid, "cwd": cwd, "mcpServers": mcp_servers }), 30_000)
+                    .await;
+                client.loaded_sessions.lock().await.insert(sid.clone(), true);
+                if let Some(saved) = load_stored_session(&backend, &sid) {
+                    if saved.auto_approve {
+                        client.auto_approve_sessions.lock().await.insert(sid.clone());
+                    }
+                    if let Some(saved_mode) = saved.mode {
+                        let _ = client
+                            .rpc("session/set_mode", json!({ "sessionId": sid, "modeId": saved_mode }), 10_000)
+                            .await;
+                    }
                 }
             }
-        }
 
-        if let Some(mid) = model_id.as_deref().filter(|s| !s.is_empty()) {
-            let _ = client
-                .rpc("session/set_model", json!({ "sessionId": sid, "modelId": mid }), 15_000)
-                .await;
+            if let Some(mid) = model_id.as_deref().filter(|s| !s.is_empty()) {
+                let _ = client
+                    .rpc("session/set_model", json!({ "sessionId": sid, "modelId": mid }), 15_000)
+                    .await;
+            }
         }
 
         // 若上一轮因后台任务尚未返回，先将其已流式输出的中间回复就地落盘与收尾，
@@ -2580,6 +2686,45 @@ fn merge_agy_disk_skills(mut base: Vec<Value>, disk_skills: Vec<Value>) -> Vec<V
         }
     }
     base
+}
+
+#[cfg(test)]
+mod codex_tests {
+    use super::*;
+
+    #[test]
+    fn adapter_uses_package_bin_and_rejects_paths_outside_package() {
+        let base = std::env::temp_dir().join(format!("fries-adapter-{}-{}", std::process::id(), now_ms()));
+        let package = base.join("adapter");
+        fs::create_dir_all(&package).unwrap();
+        let manifest = package.join("package.json");
+        let entry = package.join("run.js");
+        fs::write(&entry, "").unwrap();
+        fs::write(&manifest, r#"{"bin":{"codex-acp":"run.js"}}"#).unwrap();
+        assert_eq!(codex_adapter_entry(&package), Some(entry.clone()));
+        fs::write(&manifest, r#"{"bin":"run.js"}"#).unwrap();
+        assert_eq!(codex_adapter_entry(&package), Some(entry));
+        fs::write(base.join("outside.js"), "").unwrap();
+        fs::write(&manifest, r#"{"bin":"../outside.js"}"#).unwrap();
+        assert!(codex_adapter_entry(&package).is_none());
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn preserves_unlisted_default_and_reasoning_levels() {
+        let state = json!({
+            "currentModelId": "default[medium]",
+            "availableModels": [
+                {"modelId": "example[low]", "name": "Example (low)"},
+                {"modelId": "example[high]", "name": "Example (high)"}
+            ]
+        });
+        let (current, options) = normalize_acp_models(CODEX, Some(&state));
+        assert_eq!(current.unwrap()["id"], "default[medium]");
+        assert_eq!(options.len(), 2);
+        assert_eq!(options[0]["id"], "example[low]");
+        assert_eq!(options[1]["id"], "example[high]");
+    }
 }
 
 #[cfg(test)]

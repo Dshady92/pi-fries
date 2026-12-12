@@ -989,6 +989,8 @@ struct CwdReq {
     /// 可选后端标识："pi"（默认）或 "acp:agy" / "acp:opencode" 等
     #[serde(default)]
     backend: Option<String>,
+    #[serde(default)]
+    refresh: bool,
     /// 侧聊用：给独立进程池键，避免 new_session 打断主会话正在跑的一轮
     #[serde(default)]
     isolate: Option<String>,
@@ -1616,7 +1618,7 @@ async fn commands(State(st): State<Arc<AppState>>, Query(q): Query<CwdReq>) -> R
 // 模型列表：优先用已经活着的 pi 进程（含扩展注册的模型）；没有就读磁盘，绝不为此拉起 pi
 async fn models(State(st): State<Arc<AppState>>, Query(q): Query<CwdReq>) -> Response {
     if let Some(b) = q.backend.as_deref().filter(|s| s.starts_with("acp:")) {
-        let list = st.acp.list_models(b, &q.cwd).await;
+        let list = st.acp.list_models(b, &q.cwd, q.refresh).await;
         return Json(json!({"models": list})).into_response();
     }
     let _ = &q.cwd;
@@ -2007,7 +2009,7 @@ async fn read_media(Query(q): Query<MediaQuery>) -> Response {
     } else if let Some(rest) = raw.strip_prefix("file://") {
         raw = rest.to_string();
     }
-    // 兼容 Windows "/D:/foo/bar.png" 写法
+    // 兼容盘符前带斜杠的 Windows 路径
     if raw.len() >= 3 && raw.starts_with('/') && raw.as_bytes()[2] == b':' {
         raw = raw[1..].to_string();
     }
@@ -2582,11 +2584,13 @@ fn backends_config_path() -> std::path::PathBuf {
 /// 读取内置与 ~/.pi-desk/backends.json 自定义的后端引擎配置
 async fn get_backends_config() -> impl IntoResponse {
     let path = backends_config_path();
-    let builtin = vec![
-        json!({ "id": "acp:agy", "name": "Antigravity (agy)", "short_name": "AGY", "type": "acp", "command": "agy", "args": ["acp", "--stdio"], "available": acp::command_available("agy") }),
-        json!({ "id": "acp:opencode", "name": "OpenCode", "short_name": "OC", "type": "acp", "command": "opencode", "args": ["acp"], "available": acp::command_available("opencode") }),
-        json!({ "id": "acp:gemini", "name": "Gemini CLI", "short_name": "GM", "type": "acp", "command": "gemini", "args": ["--experimental-acp"], "available": acp::command_available("gemini") }),
-    ];
+    let builtin: Vec<Value> = acp::builtin_acp_specs().into_iter().map(|spec| {
+        json!({
+            "id": spec.id, "name": spec.name, "short_name": spec.short_name,
+            "type": "acp", "command": spec.command, "args": spec.args,
+            "available": acp::command_available(&spec.command),
+        })
+    }).collect();
     let custom: Vec<Value> = std::fs::read_to_string(&path)
         .ok()
         .and_then(|s| serde_json::from_str::<Value>(&s).ok())
@@ -2855,7 +2859,7 @@ fn clean_project_cwd(raw: &str) -> String {
             s.pop();
         }
     }
-    // 盘符统一大写（d:\ -> D:\）
+    // 盘符统一大写
     let mut chars = s.chars();
     if let (Some(first), Some(':')) = (chars.next(), chars.next()) {
         if first.is_ascii_lowercase() {

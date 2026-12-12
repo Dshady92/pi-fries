@@ -113,7 +113,7 @@ pub trait AgentDriver: Send + Sync {
 
 这是多 CLI 接入**最关键的数据模型改造**：
 
-- **现状**：`file` 同时承担了“唯一 ID”和“磁盘文件路径”两个角色（例如 `sess:d:\...\xxx.jsonl`）。
+- **现状**：`file` 同时承担了“唯一 ID”和“磁盘文件路径”两个角色（例如 `sess:<sessionFile>`）。
 - **问题**：Codex / OpenCode / ACP 会话可能只暴露 `session_id`（UUID），不一定有单一 `.jsonl` 文件路径，或路径在首次发送后才生成。
 - **方案**：
   - 在 `SessionSummary` 与所有 API/WS 消息中引入：

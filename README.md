@@ -42,6 +42,13 @@ cargo build --release
 ```
 直接运行 `shell/src-tauri/target/release/pi-desk.exe` 即可打开桌面窗口并自动拉起 `host`。
 
+## 在 Fries 中使用 Codex CLI
+
+1. 在 `web/` 执行 `pnpm install --frozen-lockfile`，安装 [Codex ACP 适配器](https://github.com/agentclientprotocol/codex-acp) 及其兼容的 Codex CLI。运行时需要保留 `web/node_modules`，仅复制 `web/dist` 不会包含适配器。
+2. 在运行 host 的账户下用 `codex login status` 确认登录。没有全局 CLI 时，可在 `web/` 用 `pnpm exec codex-acp login` 登录。
+3. 启动新版 host，新建会话，在输入框下方的引擎菜单选择 **Codex CLI**。可以沿用默认模型，也可以选择模型和推理档位组合。权限可选只读、工作区写入或 Codex 默认值。会话创建后，权限菜单显示当前适配器提供的选项。
+4. 可用 `/status` 检查会话。Fries 创建的会话在侧栏标为 `CDX`。若没有引擎入口，在偏好设置的「后端引擎」中确认启用状态并重新探测。
+
 ## 常用环境变量
 
 | 变量名 | 默认值 | 说明 |
@@ -50,7 +57,8 @@ cargo build --release
 | `PI_DESK_PORT2` | 无 | 可选的额外监听端口（例如局域网/虚拟网段备用端口） |
 | `PI_DESK_TRUST_PREFIXES` | 空 | 免配对直通的私有网段前缀列表（逗号分隔，如 `192.168.1.,100.64.`；为空或 `none` 时仅本机免密） |
 | `PI_DESK_PI_CLI` | 自动探测 | 手动指定 Pi CLI 入口脚本路径（优先级高于自动探测） |
-| `PI_DESK_NODE` | `node` | 手动指定运行 Pi 的 Node.js 可执行文件路径 |
+| `PI_DESK_NODE` | `node` | 指定运行 Pi 和本地 Codex ACP 适配器的 Node.js 可执行文件路径 |
+| `CODEX_PATH` | 适配器附带的 CLI | 指定要使用的 Codex CLI 可执行文件绝对路径 |
 | `PI_DESK_HOST_EXE` | 自动查找 | 手动指定 `pi-desk-host` 可执行文件路径（供桌面壳使用） |
 
 ## 本地数据目录

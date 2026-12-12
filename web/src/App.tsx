@@ -2,9 +2,9 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import {
   Activity,
   ArrowDown,
-  ArrowRight,
+  ChevronRight,
   ArrowUp,
-  Clock,
+  MessageSquare,
   FileDiff,
   Folder,
   FolderPlus,
@@ -14,9 +14,7 @@ import {
   PanelLeft,
   PanelLeftClose,
   Settings,
-  Sparkles,
   SquarePen,
-  Terminal,
   Users,
 } from "lucide-react";
 import { useStore } from "./store";
@@ -33,7 +31,8 @@ import { PairApprovalPopups, PairScreen } from "./components/PairScreen";
 import { SideResizer } from "./components/Resizers";
 import { MessageList } from "./components/Messages";
 import { ChatMinimap } from "./components/ChatMinimap";
-import { Composer } from "./components/Composer";
+import { FriesMark, DraftSuggestions } from "./components/Welcome";
+import { Composer, type ComposerHandle } from "./components/Composer";
 import { PrismAuraCanvas } from "./components/PrismAuraCanvas";
 import { InfoPanel } from "./components/InfoPanel";
 import { FileViewer } from "./components/FileViewer";
@@ -84,6 +83,8 @@ export default function App() {
   const setSideOpen = useSide((s) => s.setOpen);
   const showMinimap = useSettings((s) => s.settings.showMinimap);
   const setSettingsOpen = useSettings((s) => s.setOpen);
+  const composer = useRef<ComposerHandle>(null);
+  const projects = useStore((s) => s.projects);
   const scroller = useRef<HTMLDivElement>(null);
   // 用户往上翻时不要强行拉回底部
   const stick = useRef(true);
@@ -144,6 +145,7 @@ export default function App() {
       .slice(0, 4);
   }, [sessions, archived]);
 
+  const launchCwd = recentSessions[0]?.cwd || projects[0];
   const attentionCount = useMemo(() => {
     const pendingTeams = teams.filter((t) => t.state === "review_pending" || t.state === "failed").length;
     let unseenDone = 0;
@@ -306,9 +308,6 @@ export default function App() {
             {sidebarOpen ? <PanelLeftClose size={16} /> : <PanelLeft size={16} />}
           </button>
           <div className="header-brand">
-            <span className="header-logo" aria-hidden>
-              <Terminal size={12} />
-            </span>
             <div className="truncate font-medium text-[13.5px]">
               {current ? current.title || "(无标题)" : "Fries"}
             </div>
@@ -453,22 +452,32 @@ export default function App() {
               )}
               {!current && (
                 <div className="empty-hero">
-                  <div className="empty-aura" aria-hidden />
-                  <div className="empty-orb-wrap">
-                    <div className="empty-ring" aria-hidden />
-                    <div className="empty-orb">
-                      <Terminal size={24} />
-                    </div>
-                  </div>
-                  <div className="empty-title">准备就绪 · Fries</div>
-                  <div className="empty-sub">
-                    从左侧选择一个已有会话继续对话，或直接从下方快速恢复近期工作区，随时查看文件差异与并行侧聊。
+                  <FriesMark />
+                  <h1 className="empty-title">欢迎使用 Fries</h1>
+                  <p className="empty-sub">
+                    {launchCwd ? "开始新会话，或接着上次的进度继续。" : "添加项目文件夹，开始你的第一个会话。"}
+                  </p>
+                  <div className="hero-actions">
+                    {launchCwd && (
+                      <button type="button" className="primary" title={displayCwd(launchCwd)} onClick={() => startNewSession(launchCwd)}>
+                        <SquarePen size={15} />
+                        新建会话
+                        <span className="launch-project truncate">{projectName(launchCwd)}</span>
+                      </button>
+                    )}
+                    <button type="button" className={launchCwd ? "" : "primary"} onClick={() => setAddProjOpen(true)}>
+                      <FolderPlus size={15} />添加项目
+                    </button>
+                    {isMobile && (
+                      <button type="button" onClick={() => setMobileSideOpen(true)}>
+                        <PanelLeft size={15} />会话列表
+                      </button>
+                    )}
                   </div>
                   {recentSessions.length > 0 && (
                     <div className="hero-recent">
                       <div className="hero-recent-label">
-                        <Clock size={11} />
-                        <span>最近活跃会话</span>
+                        <span>最近会话</span>
                       </div>
                       <div className="hero-grid">
                         {recentSessions.map((s) => (
@@ -477,16 +486,12 @@ export default function App() {
                             type="button"
                             className="hero-card"
                             onClick={() => openSession(s)}
-                            onMouseMove={(e) => {
-                              const r = e.currentTarget.getBoundingClientRect();
-                              e.currentTarget.style.setProperty("--mx", e.clientX - r.left + "px");
-                              e.currentTarget.style.setProperty("--my", e.clientY - r.top + "px");
-                            }}
                           >
+                            <MessageSquare className="hero-chat-icon" size={18} aria-hidden />
                             <div className="hero-card-title">{s.title || "(无标题)"}</div>
                             <div className="hero-card-meta">
                               <span className="hero-card-proj">
-                                <Folder size={10} className="shrink-0 text-blue-400/80" />
+                                <Folder size={12} className="shrink-0" />
                                 <span className="truncate">{projectName(s.cwd)}</span>
                               </span>
                               <span>{relTime(s.mtime_ms)}</span>
@@ -499,45 +504,13 @@ export default function App() {
                                   </span>
                                 </span>
                               )}
-                              <ArrowRight size={13} className="hero-card-arrow" />
+                              <ChevronRight size={15} className="hero-card-arrow" />
                             </div>
                           </button>
                         ))}
                       </div>
                     </div>
                   )}
-                  <div className="hero-chips">
-                    {isMobile && (
-                      <button
-                        type="button"
-                        className="hero-chip hero-chip-btn"
-                        onClick={() => setMobileSideOpen(true)}
-                      >
-                        <PanelLeft size={12} style={{ color: "var(--color-accent)" }} />
-                        <span>打开会话列表</span>
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className="hero-chip hero-chip-btn"
-                      onClick={() => setAddProjOpen(true)}
-                    >
-                      <FolderPlus size={12} className="text-blue-400" />
-                      <span>新增项目文件夹</span>
-                    </button>
-                    <span className="hero-chip">
-                      <Sparkles size={11} className="text-blue-400" />
-                      <span><kbd>/</kbd> 唤起斜杠命令</span>
-                    </span>
-                    <span className="hero-chip">
-                      <MessagesSquare size={11} className="text-indigo-400" />
-                      <span>独立并行侧聊</span>
-                    </span>
-                    <span className="hero-chip">
-                      <Folder size={11} className="text-sky-400" />
-                      <span>实时 Git 差异预览</span>
-                    </span>
-                  </div>
                 </div>
               )}
               {current && opening && (
@@ -550,21 +523,13 @@ export default function App() {
               )}
               {current && !opening && current._draft && messages.length === 0 && !running && (
                 <div className="empty-hero">
-                  <div className="empty-aura" aria-hidden />
-                  <div className="empty-orb-wrap">
-                    <div className="empty-ring" aria-hidden />
-                    <div className="empty-orb">
-                      <Sparkles size={23} />
-                    </div>
-                  </div>
-                  <div className="empty-title">在 {projectName(current.cwd)} 开始新会话</div>
+                  <FriesMark />
+                  <h1 className="empty-title">在 {projectName(current.cwd)} 开始新会话</h1>
                   <div className="header-cwd-pill max-w-[440px]" title={displayCwd(current.cwd)}>
                     <Folder size={11} className="shrink-0 text-blue-400/80" />
                     <span className="truncate">{displayCwd(current.cwd)}</span>
                   </div>
-                  <div className="empty-sub">
-                    直接输入你的第一条消息即可创建会话并开始对话；左下角可预先切换模型与思考档位，左侧文件树已同步切换到该项目目录。
-                  </div>
+                  <DraftSuggestions onPick={(prompt) => composer.current?.appendPrompt(prompt)} />
                 </div>
               )}
               {current && !opening && !(current._draft && messages.length === 0 && !running) && (
@@ -649,7 +614,7 @@ export default function App() {
                 </button>
               )}
               <UiDialogs />
-              <Composer />
+              <Composer ref={composer} />
             </div>
           </div>
           <FileViewer />

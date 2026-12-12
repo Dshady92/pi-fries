@@ -55,7 +55,7 @@ function toolStyle(name: string) {
   return { cls: "", icon: <Wrench size={11} /> };
 }
 
-/** 把类似 "File C:/.../SKILL.md" 这类带参数的 ACP 标题规整为短徽章名 + 摘要，对齐 pi 工具卡 */
+/** 将带参数的 ACP 标题规整为短徽章名 + 摘要，对齐 pi 工具卡 */
 function normalizeToolDisplay(rawName: string, args?: Record<string, unknown>): { badge: string; summary: string } {
   const name = (rawName || "tool").trim();
   const baseSummary = argsSummary(args);

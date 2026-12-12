@@ -127,7 +127,7 @@ export function AddProjectModal({ open, onClose }: { open: boolean; onClose: () 
               ref={inputRef}
               className="modal-input"
               value={cwd}
-              placeholder="输入项目路径，如 C:\projects\my-project"
+              placeholder="输入项目文件夹路径"
               onChange={(e) => {
                 setCwd(e.target.value);
                 setError(null);

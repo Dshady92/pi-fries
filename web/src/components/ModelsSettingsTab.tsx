@@ -84,9 +84,12 @@ export function ModelsSettingsTab() {
       });
       try {
         const res = await api<{ models?: ModelInfo[] }>(
-          "/models?cwd=" + encodeURIComponent(cwdHint) + "&backend=" + encodeURIComponent(backendId),
+          "/models?" + new URLSearchParams({ cwd: cwdHint, backend: backendId, refresh: String(force) }),
         );
         setCache((prev) => ({ ...prev, [backendId]: res.models || [] }));
+        if (force && useStore.getState().current?.backend === backendId) {
+          useStore.setState({ models: res.models || [], modelsBackend: backendId });
+        }
       } catch (e) {
         loadedRef.current.delete(backendId);
         const msg = (e as Error).message || "加载失败";

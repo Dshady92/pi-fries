@@ -1,6 +1,6 @@
 import { ContextMeter } from "./ContextMeter";
 import { TodoPanel } from "./TodoPanel";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ImageLightbox } from "./ImageLightbox";
 import { CmdPalette, cmdQueryOf, useCommandList } from "./CmdPalette";
 import { ArrowUp, Brain, Check, ChevronDown, CornerDownRight, Cpu, GitBranchPlus, ImagePlus, Link2, Loader2, Search, Shield, SlidersHorizontal, Square, Terminal, Undo2, X } from "lucide-react";
@@ -43,7 +43,9 @@ function fmtWin(n?: number): string {
 }
 
 // 输入区：空闲时「发送」；运行中变成「引导」+「停止」；输入 / 弹出命令面板
-export function Composer() {
+export type ComposerHandle = { appendPrompt: (prompt: string) => void };
+
+export function Composer({ ref }: { ref?: React.Ref<ComposerHandle> }) {
   const current = useStore((s) => s.current);
   const sessions = useStore((s) => s.sessions);
   const archived = useStore((s) => s.archived);
@@ -110,6 +112,15 @@ export function Composer() {
   const [active, setActive] = useState(0);
   const ta = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+
+  useImperativeHandle(ref, () => ({
+    appendPrompt(prompt) {
+      const next = text ? text + "\n" + prompt : prompt;
+      setText(next);
+      setCaret(next.length);
+      ta.current?.focus({ preventScroll: true });
+    },
+  }), [text]);
 
   const q = current && !palClosed ? cmdQueryOf(text, caret) : null;
   const pal = useCommandList(current?.cwd, q, activeBackendId);
@@ -178,8 +189,17 @@ export function Composer() {
       el.style.height = "";
       return;
     }
-    el.style.height = "auto";
-    el.style.height = Math.min(220, el.scrollHeight) + "px";
+    let width = -1;
+    const fit = () => {
+      if (el.clientWidth === width) return;
+      width = el.clientWidth;
+      el.style.height = "auto";
+      el.style.height = Math.min(220, el.scrollHeight) + "px";
+    };
+    fit();
+    const resize = new ResizeObserver(fit);
+    resize.observe(el);
+    return () => resize.disconnect();
   }, [text]);
 
   const submit = async (overrideMode?: "prompt" | "steer" | "follow_up") => {
@@ -253,7 +273,7 @@ export function Composer() {
     [statuses]
   );
   return (
-    <div className="composer-wrap">
+    <div className="composer-wrap" hidden={!current}>
       <TodoPanel />
       {queued.length > 0 && (
         <div className="composer-queue">
@@ -762,7 +782,18 @@ const DEFAULT_ACP_MODES = [
   { id: "plan", name: "仅规划", description: "只读分析与规划，不修改文件" },
 ];
 
+// 新建前只提供适配器支持的常用模式。创建后使用 Codex 实际返回的权限列表。
+const CODEX_DRAFT_MODES = [
+  { id: "", name: "Codex 默认", description: "沿用 Codex CLI 的权限设置" },
+  { id: "read-only", name: "只读", description: "浏览项目，不修改文件" },
+  { id: "workspace-write", name: "工作区写入", description: "允许在当前工作区内编辑文件" },
+];
+
 const MODE_LABELS: Record<string, string> = {
+  "read-only": "只读",
+  "workspace-write": "工作区写入",
+  agent: "自动审查",
+  "agent-full-access": "完全访问",
   default: "询问权限",
   "accept-edits": "自动编辑",
   auto: "自动审批",
@@ -777,8 +808,9 @@ function ModePicker() {
   const rootRef = useRef<HTMLDivElement>(null);
   useClickOutside(rootRef, open, () => setOpen(false));
 
-  const options = sstate?.modes && sstate.modes.length > 0 ? sstate.modes : DEFAULT_ACP_MODES;
-  const curMode = sstate?.mode || options[0]?.id || "default";
+  const options = sstate?.modes && sstate.modes.length > 0 ? sstate.modes :
+    current?.backend === "acp:codex" ? CODEX_DRAFT_MODES : DEFAULT_ACP_MODES;
+  const curMode = sstate?.mode ?? options[0]?.id ?? "default";
   const curOpt = options.find((o) => o.id === curMode);
   const label = MODE_LABELS[curMode] || curOpt?.name || curMode;
 
@@ -902,7 +934,8 @@ function BackendPicker() {
 function ModelPicker() {
   const current = useStore((s) => s.current);
   const sstate = useStore((s) => s.sstate);
-  const models = useStore((s) => s.models);
+  const allModels = useStore((s) => s.models);
+  const modelsBackend = useStore((s) => s.modelsBackend);
   const loading = useStore((s) => s.modelsLoading);
   const loadModels = useStore((s) => s.loadModels);
   const setModel = useStore((s) => s.setModel);
@@ -924,6 +957,7 @@ function ModelPicker() {
   }, [open, loadModels]);
 
   const activeBackendId = current?.backend || "pi";
+  const models = useMemo(() => modelsBackend === activeBackendId ? allModels : [], [modelsBackend, activeBackendId, allModels]);
   const hiddenSet = useMemo(
     () => new Set(hiddenModels[activeBackendId] || []),
     [hiddenModels, activeBackendId],

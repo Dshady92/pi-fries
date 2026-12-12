@@ -389,7 +389,7 @@ function Msg({
       c.type === "image"
   );
   if (!hasVisible && !isErr) return null;
-  const model = [m.provider, m.model].filter(Boolean).join("/");
+  const model = [m.provider === "acp:codex" ? "Codex" : m.provider, m.model].filter(Boolean).join(" / ");
   const fullText = textOf(m.content);
   return (
     <div className="msg-a">

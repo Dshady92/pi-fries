@@ -1501,7 +1501,7 @@ function CreateTeamModal({ onClose }: { onClose: () => void }) {
             </label>
             <label className="teams-field">
               <span>工作目录 (cwd)</span>
-              <input value={cwd} onChange={(e) => setCwd(e.target.value)} placeholder="C:\projects\..." />
+              <input value={cwd} onChange={(e) => setCwd(e.target.value)} placeholder="输入团队工作目录" />
             </label>
             <label className="teams-field">
               <span>AGY 审批策略</span>

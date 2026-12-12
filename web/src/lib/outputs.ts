@@ -142,7 +142,7 @@ export function extractRunOutputFiles(msgs: { m: PiMessage }[], cwd?: string): O
       const href = (match[1] || match[2] || "").trim().split(/\s+"/)[0];
       if (href) add(href, false, true);
     }
-    // 2) 行内代码：`docs/report.md` 或 `C:\projects\report.docx`
+    // 2) 行内代码中的相对路径或绝对路径
     const codeRe = /`([^`\r\n]+)`/g;
     while ((match = codeRe.exec(txt))) {
       const inner = match[1].trim();

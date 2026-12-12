@@ -282,7 +282,7 @@ export function McpSettingsTab() {
                   <input
                     value={form.cwd}
                     onChange={(e) => setForm({ ...form, cwd: e.target.value })}
-                    placeholder="C:/projects/my-mcp"
+                    placeholder="输入 MCP 服务的工作目录"
                   />
                 </label>
               </div>

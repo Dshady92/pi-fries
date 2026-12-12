@@ -442,7 +442,7 @@ pub fn full_stats(path: &str) -> Option<SessionStats> {
     Some(st)
 }
 
-/// 由 slug 反推项目目录（slug 形如 --D--workl--）
+/// 由 slug 反推项目目录
 pub fn cwd_from_slug(slug: &str) -> String {
     let inner = slug.trim_start_matches('-').trim_end_matches('-');
     inner.replace("--", ":\\").replace('-', "\\")

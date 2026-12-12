@@ -1,4 +1,6 @@
 packages:
   - .
+overrides:
+  '@agentclientprotocol/codex-acp>@openai/codex': 0.177.3
 allowBuilds:
   esbuild: true

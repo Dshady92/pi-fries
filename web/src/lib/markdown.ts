@@ -27,7 +27,7 @@ export function isImagePath(path: string): boolean {
   return IMG_EXT_RE.test((path || "").split(/[?#]/)[0]);
 }
 
-/** 将 Markdown 链接中的本地绝对路径（file://、盘符、~/、/Users/...）或相对文件路径规范化；外部链接返回 null */
+/** 将 Markdown 链接中的本地绝对路径或相对文件路径规范化；外部链接返回 null */
 export function parseLocalLinkPath(rawHref: string, cwd?: string): string | null {
   const v = (rawHref || "").trim().replace(/^<|>$/g, "");
   if (!v || v.startsWith("#") || v.startsWith("/api/") || v.startsWith("//")) return null;
@@ -132,7 +132,7 @@ export function renderMarkdown(src: string, cwd?: string): string {
 
 /**
  * 从助手回复文本中提取被链接/行内代码/裸路径提及的本地图片路径（排除已用 ![...](...) 显式渲染的图片），
- * 让模型说「已保存到 C:\projects\google_screenshot.png」或输出 `file:///...` 时能自动在对话框里直接预览截图。
+ * 支持直接预览模型返回的本地图片路径和文件 URI。
  */
 export function extractLocalImagePaths(src: string): string[] {
   if (!src) return [];
@@ -171,14 +171,14 @@ export function extractLocalImagePaths(src: string): string[] {
     out.push(norm(noQuery));
   };
 
-  // 1) Markdown 链接：[foo.png](file:///C:/projects/foo.png) 或 [foo.png](<D:/my dir/foo.png>)
+  // 1) Markdown 链接中的本地图片
   const linkRe = /(?<!!)\[[^\]]*\]\((?:<([^>\r\n]+)>|([^)\r\n]+))\)/g;
   while ((m = linkRe.exec(src))) {
     const raw = (m[1] || m[2] || "").trim().split(/\s+"/)[0];
     if (raw) add(raw);
   }
 
-  // 2) 行内代码：`C:\projects\google_screenshot.png`
+  // 2) 行内代码中的本地图片路径
   const codeRe = /`([^`\r\n]+)`/g;
   while ((m = codeRe.exec(src))) add(m[1]);
 

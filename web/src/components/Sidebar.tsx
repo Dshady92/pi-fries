@@ -113,6 +113,7 @@ export function Sidebar({
       }
       style={mobile ? undefined : { width: open ? "var(--sidebar-w, 288px)" : 0 }}
       aria-hidden={!open}
+      inert={!open}
     >
       <div className="sidebar-top p-2.5 pb-2 flex items-center gap-1.5">
         <div className="search-box flex-1 min-w-0">
@@ -178,13 +179,14 @@ export function Sidebar({
                 <button
                   type="button"
                   className={"pgroup" + (isOpen ? " open" : "")}
+                  aria-expanded={isOpen}
                   title={displayCwd(g.cwd)}
                   onClick={() => toggleGroup(g.key)}
                 >
                   <span className="pchev">
                     <ChevronRight size={13} />
                   </span>
-                  <FolderKanban size={12} className="shrink-0 text-blue-400/70" />
+                  <FolderKanban size={15} className="shrink-0" />
                   <span className="truncate">{projectName(g.cwd)}</span>
                   <span className="cnt">{g.items.length}</span>
                 </button>
@@ -228,7 +230,7 @@ export function Sidebar({
                   )}
                 </div>
               </div>
-              <div className={"collapse-grid" + (isOpen ? " open" : "")}>
+              <div className={"collapse-grid" + (isOpen ? " open" : "")} inert={!isOpen}>
                 <div className="collapse-inner">
                   {hasDraftHere && (
                     <div
@@ -302,8 +304,12 @@ export function Sidebar({
           <span>设置</span>
         </button>
       </div>
-      <FilesSplitter />
-      <FilesPanel onFilePick={dismissIfMobile} />
+      {current && (
+        <>
+          <FilesSplitter />
+          <FilesPanel onFilePick={dismissIfMobile} />
+        </>
+      )}
     </aside>
   );
 }
