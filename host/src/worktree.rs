@@ -92,11 +92,21 @@ pub struct WorktreeDiffReq {
 }
 
 #[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
 struct FriesWorktreeConfig {
     #[serde(default)]
     copy: Vec<String>,
     #[serde(default)]
     setup: Option<String>,
+    /// Rust 项目是否让 worktree 共享主仓 target/（默认 true）；也可写 `shareCargoTarget`
+    #[serde(default)]
+    share_cargo_target: Option<bool>,
+    /// 自定义共享 CARGO_TARGET_DIR（相对路径按主仓根目录解析）
+    #[serde(default)]
+    cargo_target_dir: Option<String>,
+    /// 自定义托管 Worktree 存放根目录
+    #[serde(default)]
+    worktrees_dir: Option<String>,
 }
 
 fn now_ms() -> u64 {
@@ -113,8 +123,57 @@ fn user_home_dir() -> PathBuf {
     PathBuf::from(home)
 }
 
+/// 旧版默认托管目录（~/.pi-desk/worktrees），仍视为托管目录以兼容已创建的 worktree
 pub fn managed_worktrees_root() -> PathBuf {
     user_home_dir().join(".pi-desk").join("worktrees")
+}
+
+fn env_worktrees_root() -> Option<PathBuf> {
+    std::env::var("PI_DESK_WORKTREES_DIR")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+}
+
+/// Windows 下与主仓库同盘符的托管目录
+fn same_drive_root(main_root: &str) -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        let b = main_root.as_bytes();
+        if b.len() >= 2 && b[1] == b':' && b[0].is_ascii_alphabetic() {
+            return Some(PathBuf::from(format!("{}:\\", b[0] as char)).join(".fries-worktrees"));
+        }
+    }
+    let _ = main_root;
+    None
+}
+
+/// 创建新 worktree 时使用的根目录。优先级：
+/// .fries/worktree.json 的 worktreesDir > 环境变量 PI_DESK_WORKTREES_DIR > 主仓同盘符目录 > ~/.pi-desk/worktrees
+fn managed_roots(main_root: &str, cfg: &FriesWorktreeConfig) -> Vec<PathBuf> {
+    let mut cands: Vec<PathBuf> = Vec::new();
+    if let Some(d) = cfg.worktrees_dir.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let p = PathBuf::from(d);
+        cands.push(if p.is_absolute() { p } else { Path::new(main_root).join(p) });
+    }
+    if let Some(p) = env_worktrees_root() {
+        cands.push(if p.is_absolute() { p } else { Path::new(main_root).join(p) });
+    }
+    if let Some(p) = same_drive_root(main_root) {
+        cands.push(p);
+    }
+    cands.push(managed_worktrees_root());
+    cands
+}
+
+fn repo_bucket(main_root: &str) -> String {
+    let name = Path::new(main_root)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .map(|s| sanitize_slug(s, "repo"))
+        .unwrap_or_else(|| "repo".into());
+    format!("{name}-{}", fnv1a_hex8(&norm_path_key(main_root)))
 }
 
 fn native_path_str(p: &str) -> String {
@@ -278,12 +337,6 @@ fn ahead_behind(dir: &str, base_ref: &str) -> (usize, usize) {
     (ahead, behind)
 }
 
-fn is_managed_path(wt_path: &str) -> bool {
-    let root = norm_path_key(&managed_worktrees_root().to_string_lossy());
-    let cand = norm_path_key(wt_path);
-    cand == root || cand.starts_with(&format!("{root}/"))
-}
-
 pub fn list_worktrees(cwd: &str) -> Result<WorktreeListResult, String> {
     let root = match run_git(cwd, &["rev-parse", "--show-toplevel"]) {
         Ok(r) => native_path_str(&r),
@@ -302,6 +355,12 @@ pub fn list_worktrees(cwd: &str) -> Result<WorktreeListResult, String> {
     let main_root = main_wt.map(|w| w.path.clone()).unwrap_or_else(|| root.clone());
     let main_branch = main_wt.map(|w| w.branch.clone()).unwrap_or_default();
 
+    let cfg = load_fries_config(Path::new(&main_root));
+    let bucket = repo_bucket(&main_root);
+    let buckets: Vec<_> = managed_roots(&main_root, &cfg)
+        .into_iter()
+        .map(|root| root.join(&bucket))
+        .collect();
     let mut entries = Vec::with_capacity(parsed.len());
     for w in parsed {
         let dirty_count = count_dirty(&w.path);
@@ -310,7 +369,11 @@ pub fn list_worktrees(cwd: &str) -> Result<WorktreeListResult, String> {
         } else {
             ahead_behind(&w.path, &main_branch)
         };
-        let managed = is_managed_path(&w.path);
+        let managed = !w.main && Path::new(&w.path).parent().is_some_and(|parent| {
+            buckets.iter().any(|dir| {
+                dir == parent || matches!((dir.canonicalize(), parent.canonicalize()), (Ok(a), Ok(b)) if a == b)
+            })
+        });
         entries.push(WorktreeEntry {
             path: w.path,
             branch: w.branch,
@@ -641,13 +704,6 @@ pub fn create_worktree(req: CreateWorktreeReq) -> Result<CreateWorktreeResult, S
     let main_root = PathBuf::from(&main_root_str);
     let main_branch = list.main_branch.clone();
 
-    let repo_name = main_root
-        .file_name()
-        .and_then(|s| s.to_str())
-        .map(|s| sanitize_slug(s, "repo"))
-        .unwrap_or_else(|| "repo".into());
-    let repo_bucket = format!("{repo_name}-{}", fnv1a_hex8(&norm_path_key(&main_root_str)));
-
     let raw_name = req.name.as_deref().unwrap_or("").trim();
     let base_slug = if raw_name.is_empty() {
         format!("task-{}", (now_ms() / 1000) % 100_000)
@@ -655,8 +711,13 @@ pub fn create_worktree(req: CreateWorktreeReq) -> Result<CreateWorktreeResult, S
         sanitize_slug(raw_name, "task")
     };
 
-    let bucket_dir = managed_worktrees_root().join(&repo_bucket);
-    fs::create_dir_all(&bucket_dir).map_err(|e| format!("创建 Worktree 根目录失败：{e}"))?;
+    let cfg = load_fries_config(&main_root);
+    let bucket = repo_bucket(&main_root_str);
+    let bucket_dir = managed_roots(&main_root_str, &cfg)
+        .into_iter()
+        .map(|root| root.join(&bucket))
+        .find(|dir| fs::create_dir_all(dir).is_ok())
+        .ok_or("无法创建 Worktree 目录，请检查目录权限")?;
 
     let mut slug = base_slug.clone();
     let mut wt_dir = bucket_dir.join(&slug);
@@ -677,16 +738,22 @@ pub fn create_worktree(req: CreateWorktreeReq) -> Result<CreateWorktreeResult, S
         .unwrap_or("HEAD");
 
     // 如果当前 cwd 在非主仓库目录，依然以 req.cwd 的 HEAD 或显式 base_branch 为基线
-    let base_commit = run_git(&req.cwd, &["rev-parse", "--verify", base_ref])
-        .map(|s| s.trim().to_string())
-        .unwrap_or_else(|_| "HEAD".into());
+    let base_commit = run_git(
+        &req.cwd,
+        &["rev-parse", "--verify", "--end-of-options", &format!("{base_ref}^{{commit}}")],
+    )
+    .map_err(|_| format!("无法解析基线 {base_ref}，请刷新后重新选择"))?;
+    let base_commit = base_commit.trim().to_string();
 
     run_git(
         &main_root_str,
         &["worktree", "add", "-b", &branch, &wt_str, &base_commit],
     )?;
 
-    let cfg = load_fries_config(&main_root);
+    // 与 git worktree list 保持相同的路径，避免配置中的 .. 影响后续合并和移除。
+    let wt_str = run_git(&wt_str, &["rev-parse", "--show-toplevel"])
+        .map(|root| native_path_str(&root))
+        .unwrap_or(wt_str);
     let copied_files = sync_included_files(&main_root, &wt_dir, &cfg);
 
     let (setup_ran, setup_output, setup_error) = if req.run_setup.unwrap_or(true) {
@@ -988,6 +1055,108 @@ pub fn remove_worktree(req: RemoveWorktreeReq) -> Result<Value, String> {
     }))
 }
 
+// ───────────── Rust 共享 target、目录大小、分支列表 ─────────────
+
+/// 为运行在 linked worktree 中的 Agent 子进程计算需注入的环境变量。
+/// 仅当：cwd 位于 linked worktree、主仓根存在 Cargo.toml、未被配置关闭、且用户环境未自行设置 CARGO_TARGET_DIR。
+pub fn agent_env(cwd: &str) -> Vec<(String, String)> {
+    if std::env::var_os("CARGO_TARGET_DIR").is_some() {
+        return Vec::new();
+    }
+    let Ok(top) = run_git(cwd, &["rev-parse", "--show-toplevel"]) else {
+        return Vec::new();
+    };
+    let Ok(raw) = run_git(cwd, &["worktree", "list", "--porcelain"]) else {
+        return Vec::new();
+    };
+    let parsed = parse_porcelain(&raw);
+    let Some(main) = parsed.iter().find(|w| w.main) else {
+        return Vec::new();
+    };
+    if norm_path_key(&native_path_str(&top)) == norm_path_key(&main.path) {
+        return Vec::new(); // 主仓自身使用默认 target/
+    }
+    let main_root = PathBuf::from(&main.path);
+    if !main_root.join("Cargo.toml").is_file() {
+        return Vec::new();
+    }
+    let cfg = load_fries_config(&main_root);
+    if cfg.share_cargo_target == Some(false) {
+        return Vec::new();
+    }
+    let target = match cfg.cargo_target_dir.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(d) => {
+            let p = PathBuf::from(d);
+            if p.is_absolute() { p } else { main_root.join(p) }
+        }
+        None => main_root.join("target"),
+    };
+    vec![("CARGO_TARGET_DIR".into(), target.to_string_lossy().to_string())]
+}
+
+fn dir_size(path: &Path, deadline: Instant, depth: usize) -> u64 {
+    if depth > 64 || Instant::now() > deadline {
+        return 0;
+    }
+    let Ok(rd) = fs::read_dir(path) else {
+        return 0;
+    };
+    let mut total = 0u64;
+    for ent in rd.flatten() {
+        if Instant::now() > deadline { break; }
+        let Ok(ft) = ent.file_type() else { continue };
+        if ft.is_symlink() {
+            continue;
+        }
+        if ft.is_dir() {
+            total += dir_size(&ent.path(), deadline, depth + 1);
+        } else if let Ok(m) = ent.metadata() {
+            total += m.len();
+        }
+    }
+    total
+}
+
+/// 统计各 worktree 目录大小（主仓库也统计，便于对比）；整体 20 秒时间预算，超时的项返回 null
+pub fn worktree_sizes(cwd: &str) -> Result<Value, String> {
+    let raw = run_git(cwd, &["worktree", "list", "--porcelain"])?;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut map = serde_json::Map::new();
+    for w in parse_porcelain(&raw) {
+        if Instant::now() > deadline {
+            map.insert(w.path.clone(), Value::Null);
+            continue;
+        }
+        let size = dir_size(Path::new(&w.path), deadline, 0);
+        map.insert(w.path.clone(), if Instant::now() > deadline { Value::Null } else { json!(size) });
+    }
+    Ok(json!({ "sizes": map }))
+}
+
+/// 列出可作为基线的本地 / 远程分支
+pub fn list_branches(cwd: &str) -> Result<Value, String> {
+    let raw = run_git(
+        cwd,
+        &["for-each-ref", "--sort=-committerdate", "--format=%(refname)", "refs/heads", "refs/remotes"],
+    )?;
+    let mut local = Vec::new();
+    let mut remote = Vec::new();
+    for line in raw.lines() {
+        let l = line.trim();
+        if let Some(b) = l.strip_prefix("refs/heads/") {
+            local.push(b.to_string());
+        } else if let Some(b) = l.strip_prefix("refs/remotes/") {
+            if !b.ends_with("/HEAD") {
+                remote.push(b.to_string());
+            }
+        }
+    }
+    let current = run_git(cwd, &["branch", "--show-current"])
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+    Ok(json!({ "current": current, "local": local, "remote": remote }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1000,6 +1169,66 @@ mod tests {
         assert!(wildcard_match("*.local.json", "dev.local.json"));
         assert_eq!(sanitize_slug("Fix Auth / Bug #12!", "wt"), "fix-auth-bug-12");
         assert_eq!(sanitize_slug("   ", "fallback"), "fallback");
+    }
+
+    #[test]
+    fn test_cargo_target_sharing_env() {
+        if std::env::var_os("CARGO_TARGET_DIR").is_some() {
+            return;
+        }
+        let base = std::env::temp_dir().join(format!("fries-wt-cargo-{}", now_ms()));
+        let repo = base.join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        let repo_str = native_path_str(&repo.to_string_lossy());
+        run_git(&repo_str, &["init"]).unwrap();
+        run_git(&repo_str, &["config", "user.email", "t@fries.local"]).unwrap();
+        run_git(&repo_str, &["config", "user.name", "T"]).unwrap();
+        fs::write(repo.join("Cargo.toml"), "[workspace]\n").unwrap();
+        run_git(&repo_str, &["add", "Cargo.toml"]).unwrap();
+        run_git(&repo_str, &["commit", "-m", "init"]).unwrap();
+
+        fs::create_dir_all(repo.join(".fries")).unwrap();
+        fs::write(repo.join(".fries/worktree.json"), r#"{"worktreesDir":"../linked"}"#).unwrap();
+        run_git(&repo_str, &["branch", "baseline"]).unwrap();
+        assert!(list_branches(&repo_str).unwrap()["local"].as_array().unwrap().iter().any(|v| v == "baseline"));
+        assert!(agent_env(&repo_str).is_empty(), "main repo keeps default target");
+        assert!(create_worktree(CreateWorktreeReq {
+            cwd: repo_str.clone(),
+            name: Some("invalid-base".into()),
+            base_branch: Some("refs/heads/missing".into()),
+            run_setup: Some(false),
+        }).is_err());
+        let created = create_worktree(CreateWorktreeReq {
+            cwd: repo_str.clone(),
+            name: Some("cargo-share".into()),
+            base_branch: Some("refs/heads/baseline".into()),
+            run_setup: Some(false),
+        })
+        .unwrap();
+        assert!(created.worktree.managed, "new worktree should be recognised as managed");
+        let listed = list_worktrees(&repo_str).unwrap();
+        let linked = listed.worktrees.iter().find(|w| !w.main).unwrap();
+        assert!(linked.managed);
+        assert_eq!(linked.path, created.worktree.path);
+        assert!(linked.path.contains("linked"));
+        assert!(worktree_sizes(&repo_str).unwrap()["sizes"][&linked.path].as_u64().unwrap() > 0);
+        let env = agent_env(&created.worktree.path);
+        assert_eq!(env.len(), 1);
+        assert_eq!(env[0].0, "CARGO_TARGET_DIR");
+        assert!(norm_path_key(&env[0].1).ends_with("/repo/target"));
+
+        // 配置关闭后不再注入
+        fs::create_dir_all(repo.join(".fries")).unwrap();
+        fs::write(repo.join(".fries").join("worktree.json"), r#"{"shareCargoTarget":false}"#).unwrap();
+        assert!(agent_env(&created.worktree.path).is_empty());
+
+        remove_worktree(RemoveWorktreeReq {
+            cwd: repo_str.clone(),
+            worktree_path: created.worktree.path.clone(),
+            delete_branch: true,
+            force: true,
+        }).unwrap();
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]

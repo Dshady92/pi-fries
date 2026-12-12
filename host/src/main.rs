@@ -2444,6 +2444,24 @@ async fn list_worktrees_handler(Query(q): Query<GitQuery>) -> impl IntoResponse 
     }
 }
 
+async fn worktree_sizes_handler(Query(q): Query<GitQuery>) -> impl IntoResponse {
+    let cwd = q.cwd.clone();
+    match tokio::task::spawn_blocking(move || worktree::worktree_sizes(&cwd)).await {
+        Ok(Ok(res)) => Json(res).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+async fn worktree_branches_handler(Query(q): Query<GitQuery>) -> impl IntoResponse {
+    let cwd = q.cwd.clone();
+    match tokio::task::spawn_blocking(move || worktree::list_branches(&cwd)).await {
+        Ok(Ok(res)) => Json(res).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
 async fn create_worktree_handler(Json(req): Json<worktree::CreateWorktreeReq>) -> impl IntoResponse {
     match tokio::task::spawn_blocking(move || worktree::create_worktree(req)).await {
         Ok(Ok(res)) => Json(json!({
@@ -4518,6 +4536,8 @@ async fn main() {
         .route("/git", get(git_status))
         .route("/git/revert", post(git_revert))
         .route("/worktrees", get(list_worktrees_handler))
+        .route("/worktree/sizes", get(worktree_sizes_handler))
+        .route("/worktree/branches", get(worktree_branches_handler))
         .route("/worktree/create", post(create_worktree_handler))
         .route("/worktree/diff", post(diff_worktree_handler))
         .route("/worktree/merge", post(merge_worktree_handler))

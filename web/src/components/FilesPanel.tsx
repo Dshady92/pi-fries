@@ -97,6 +97,18 @@ function FileIcon({ name }: { name: string }) {
 }
 
 // 侧栏下半部分的文件树：默认根目录为当前会话 cwd，支持切换同仓库下的任意 Git Worktree
+function fmtBytes(n: number): string {
+  if (n < 1024) return `${n} B`;
+  const u = ["KB", "MB", "GB", "TB"];
+  let v = n / 1024;
+  let i = 0;
+  while (v >= 1024 && i < u.length - 1) {
+    v /= 1024;
+    i++;
+  }
+  return `${v.toFixed(v >= 100 ? 0 : 1)} ${u[i]}`;
+}
+
 export function FilesPanel({ onFilePick }: { onFilePick?: () => void } = {}) {
   const cur = useStore((s) => s.current);
   const startNewSession = useStore((s) => s.startNewSession);
@@ -117,6 +129,9 @@ export function FilesPanel({ onFilePick }: { onFilePick?: () => void } = {}) {
   const [wtDetail, setWtDetail] = useState<WorktreeListResult | null>(null);
   const [newWtName, setNewWtName] = useState("");
   const [creatingWt, setCreatingWt] = useState(false);
+  const [baseBranch, setBaseBranch] = useState("");
+  const [branchOpts, setBranchOpts] = useState<{ current: string; local: string[]; remote: string[] } | null>(null);
+  const [wtSizes, setWtSizes] = useState<Record<string, number | null>>({});
   const [mergeTarget, setMergeTarget] = useState<WorktreeEntry | null>(null);
   const [showIgnored, setShowIgnored] = useState(() => localStorage.getItem("pd-files-ignored") === "1");
   const [onlyChanged, setOnlyChanged] = useState(() => localStorage.getItem("pd-files-changed") === "1");
@@ -206,6 +221,27 @@ export function FilesPanel({ onFilePick }: { onFilePick?: () => void } = {}) {
       void loadWorktreeDetail();
     }
   }, [wtOpen, cwd, loadWorktreeDetail]);
+
+  useEffect(() => {
+    setBaseBranch("");
+    setBranchOpts(null);
+    setWtSizes({});
+  }, [cwd, wtOpen]);
+
+  // 打开浮窗后异步加载基线分支列表与各 worktree 目录大小（大小统计较慢，不阻塞列表）
+  useEffect(() => {
+    if (!wtOpen || !cwd) return;
+    let cancelled = false;
+    api<{ current: string; local: string[]; remote: string[] }>(`/worktree/branches?cwd=${encodeURIComponent(cwd)}`)
+      .then((r) => !cancelled && setBranchOpts(r))
+      .catch(() => !cancelled && setBranchOpts(null));
+    api<{ sizes: Record<string, number | null> }>(`/worktree/sizes?cwd=${encodeURIComponent(cwd)}`)
+      .then((r) => !cancelled && setWtSizes(r.sizes || {}))
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [wtOpen, cwd, worktreeTick]);
 
   // git 给的路径相对仓库根，文件树的路径相对 cwd：先算出 cwd 在仓库里的前缀
   const codeOf = useMemo(() => {
@@ -351,6 +387,7 @@ export function FilesPanel({ onFilePick }: { onFilePick?: () => void } = {}) {
       const res = await api<CreateWorktreeResult>("/worktree/create", {
         cwd,
         name: newWtName.trim() || undefined,
+        baseBranch: baseBranch || undefined,
         runSetup: true,
       });
       setNewWtName("");
@@ -457,6 +494,34 @@ export function FilesPanel({ onFilePick }: { onFilePick?: () => void } = {}) {
                     placeholder="新任务分支名（留空自动生成）…"
                     disabled={creatingWt}
                   />
+                  <select
+                    className="wt-create-input"
+                    style={{ maxWidth: 110 }}
+                    value={baseBranch}
+                    onChange={(e) => setBaseBranch(e.target.value)}
+                    disabled={creatingWt}
+                    title="新 Worktree 的基线分支（默认当前 HEAD）"
+                  >
+                    <option value="">基线：当前 HEAD</option>
+                    {branchOpts && branchOpts.local.length > 0 && (
+                      <optgroup label="本地分支">
+                        {branchOpts.local.map((b) => (
+                          <option key={"l:" + b} value={"refs/heads/" + b}>
+                            {b}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                    {branchOpts && branchOpts.remote.length > 0 && (
+                      <optgroup label="远程分支">
+                        {branchOpts.remote.map((b) => (
+                          <option key={"r:" + b} value={"refs/remotes/" + b}>
+                            {b}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                  </select>
                   <button
                     type="submit"
                     className="wt-create-btn"
@@ -487,6 +552,11 @@ export function FilesPanel({ onFilePick }: { onFilePick?: () => void } = {}) {
                             {isSess && <span className="wt-tag sess">当前会话</span>}
                             {wt.ahead > 0 && <span className="wt-tag ahead">+{wt.ahead}</span>}
                             {wt.dirtyCount > 0 && <span className="wt-tag dirty">{wt.dirtyCount}改</span>}
+                            {typeof wtSizes[wt.path] === "number" && (
+                              <span className="wt-tag" title="目录占用大小">
+                                {fmtBytes(wtSizes[wt.path] as number)}
+                              </span>
+                            )}
                           </div>
                           <div className="wt-item-path">{displayCwd(wt.path)}</div>
                         </button>

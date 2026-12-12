@@ -295,6 +295,10 @@ impl PiProc {
         if let Some(idx) = bundle_index_env {
             cmd.env("PI_DESK_BUNDLE_INDEX", idx);
         }
+        // Rust 项目：worktree 内的 Agent 共享主仓 CARGO_TARGET_DIR，避免多份 target/ 撑爆磁盘
+        for (k, v) in crate::worktree::agent_env(cwd) {
+            cmd.env(k, v);
+        }
         if std::env::var_os("NODE_COMPILE_CACHE").is_none() {
             let cache_dir = std::env::var("LOCALAPPDATA")
                 .map(|p| std::path::PathBuf::from(p).join("pi-desk").join("node-compile-cache"))

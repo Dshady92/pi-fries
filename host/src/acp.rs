@@ -967,6 +967,9 @@ impl AcpClient {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .env("NO_COLOR", "1");
+        for (k, v) in crate::worktree::agent_env(cwd) {
+            cmd.env(k, v);
+        }
         #[cfg(windows)]
         {
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
