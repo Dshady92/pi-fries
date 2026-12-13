@@ -35,3 +35,10 @@ Thumbs.db
 *.swo
 .idea/
 .vscode/
+
+# Android Gradle
+android/local.properties
+android/.gradle/
+android/build/
+android/app/build/
+android/.kotlin/
