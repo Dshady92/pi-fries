@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent, type RefObject } from "react";
 import type { PiMessage } from "../types";
 import { blocksOf, stripSideChatPrefix, textOf } from "../lib/format";
 
@@ -108,7 +108,8 @@ export function ChatMinimap({
 }) {
   const turns = useMemo(() => extractTurns(messages, running, baseOffset), [messages, running, baseOffset]);
   const trackRef = useRef<HTMLDivElement>(null);
-  const [hoverFloat, setHoverFloat] = useState<number | null>(null);
+  const [pointer, setPointer] = useState<{ index: number; strength: number } | null>(null);
+  const [viewportHeight, setViewportHeight] = useState(480);
   const [scrubbing, setScrubbing] = useState(false);
   const [visibleSet, setVisibleSet] = useState<Set<number>>(() => new Set());
   const [primaryIdx, setPrimaryIdx] = useState<number>(-1);
@@ -162,23 +163,50 @@ export function ChatMinimap({
     const el = scroller.current;
     if (!el) return;
     let raf = 0;
+    let lastTop = el.scrollTop;
+    let lastTime = performance.now();
+    let fade: ReturnType<typeof setTimeout>;
+    const track = trackRef.current;
+    const resetEnergy = () => {
+      track?.style.removeProperty("--scroll-energy");
+      track?.removeAttribute("data-scrolling");
+    };
     const schedule = () => {
       if (raf) return;
       raf = requestAnimationFrame(() => {
         raf = 0;
+        const now = performance.now();
+        const distance = Math.abs(el.scrollTop - lastTop);
+        if (track && distance) {
+          const speed = distance / Math.max(16, Math.min(80, now - lastTime));
+          track.dataset.scrolling = "";
+          track.style.setProperty("--scroll-energy", String(Math.min(1, .25 + speed / 3)));
+          clearTimeout(fade);
+          fade = setTimeout(resetEnergy, 420);
+        }
+        lastTop = el.scrollTop;
+        lastTime = now;
         syncViewport();
       });
     };
     syncViewport();
     el.addEventListener("scroll", schedule, { passive: true });
-    const ro = new ResizeObserver(schedule);
+    const ro = new ResizeObserver(() => {
+      setViewportHeight(el.clientHeight);
+      schedule();
+    });
     ro.observe(el);
     return () => {
       el.removeEventListener("scroll", schedule);
+      clearTimeout(fade);
+      resetEnergy();
       ro.disconnect();
       if (raf) cancelAnimationFrame(raf);
     };
-  }, [scroller, syncViewport, messages]);
+  }, [scroller, syncViewport]);
+
+  // 流式输出可能改变正文高度，保留滚动监听和衰减计时器。
+  useEffect(syncViewport, [syncViewport, messages]);
 
   useEffect(() => () => clearTimeout(flashTimer.current), []);
 
@@ -192,9 +220,11 @@ export function ChatMinimap({
       const isLast = idx === turns.length - 1;
       onJump?.(isLast);
       const dest = Math.max(0, target.offsetTop - 22);
-      el.scrollTo({ top: dest, behavior: instant ? "auto" : "smooth" });
+      const reduced = document.documentElement.dataset.motion === "reduced" ||
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      el.scrollTo({ top: dest, behavior: instant || reduced ? "auto" : "smooth" });
 
-      if (!instant) {
+      if (!instant && !reduced) {
         el.querySelectorAll(".turn-flash").forEach((n) => n.classList.remove("turn-flash"));
         target.classList.add("turn-flash");
         clearTimeout(flashTimer.current);
@@ -207,84 +237,81 @@ export function ChatMinimap({
   // 至少 2 轮对话时展示时间轴导览条
   if (turns.length < 2) return null;
 
-  // 根据轮次数量自适应刻度间距，确保超长对话也完整收在可视高度内
-  const pitch = Math.min(9.5, Math.max(4.5, 390 / Math.max(turns.length, 1)));
-  const hoveredIdx = hoverFloat != null ? Math.max(0, Math.min(turns.length - 1, Math.round(hoverFloat))) : null;
+  const trackHeight = Math.min(turns.length * 12, 440, Math.max(24, viewportHeight - 48));
+  const pitch = trackHeight / turns.length;
+  const hoveredIdx = pointer ? Math.min(turns.length - 1, Math.round(pointer.index)) : null;
   const hoveredTurn = hoveredIdx != null ? turns[hoveredIdx] : null;
 
-  const updatePointer = (clientY: number, doScrub: boolean) => {
-    const track = trackRef.current;
-    if (!track) return;
-    const r = track.getBoundingClientRect();
-    const rel = clientY - r.top;
-    const f = Math.max(0, Math.min(turns.length - 1, rel / pitch - 0.5));
-    setHoverFloat(f);
-    if (doScrub) {
-      const idx = Math.round(f);
-      if (idx !== lastScrubIdx.current) {
-        lastScrubIdx.current = idx;
-        jumpTo(idx, true);
-      }
-    }
+  // 刻度中心和指针使用同一坐标系，扩张只改变视觉长度，不移动命中区域。
+  const updatePointer = (e: PointerEvent<HTMLDivElement>, drag: boolean) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const index = Math.max(0, Math.min(turns.length - 1, (e.clientY - rect.top) / pitch - .5));
+    const strength = drag ? 1 : Math.min(1, Math.max(0, (rect.right - e.clientX) / 28));
+    setPointer({ index, strength });
+    return Math.round(index);
   };
 
-  // 计算浮窗垂直位置，跟随当前悬停刻度并钳位在轨道范围内
-  const trackHeight = turns.length * pitch;
-  const rawCardY = hoveredIdx != null ? hoveredIdx * pitch + pitch / 2 : 0;
-  const cardTop = Math.max(-40, Math.min(trackHeight + 40, rawCardY));
+  const endDrag = () => {
+    setScrubbing(false);
+    lastScrubIdx.current = -1;
+  };
+
+  const edge = Math.max(0, viewportHeight / 2 - 104);
+  const offset = ((hoveredIdx ?? 0) + .5) * pitch - trackHeight / 2;
+  const cardTop = trackHeight / 2 + Math.max(-edge, Math.min(edge, offset));
 
   return (
-    <nav className={"turn-rail" + (hoverFloat != null ? " hovering" : "") + (scrubbing ? " scrubbing" : "")} aria-label="对话进度导航">
+    <nav className={"turn-rail" + (scrubbing ? " scrubbing" : "")} aria-label="对话进度导航">
       <div
         ref={trackRef}
         className="turn-rail-track"
         style={{ height: trackHeight }}
-        onPointerEnter={(e) => updatePointer(e.clientY, false)}
-        onPointerMove={(e) => updatePointer(e.clientY, scrubbing)}
+        onWheel={(e) => {
+          if (e.ctrlKey) return;
+          const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? viewportHeight : 1;
+          scroller.current?.scrollBy({ top: e.deltaY * unit });
+        }}
+        onPointerEnter={(e) => updatePointer(e, false)}
+        onPointerMove={(e) => {
+          const drag = e.currentTarget.hasPointerCapture(e.pointerId);
+          const idx = updatePointer(e, drag);
+          if (drag && idx !== lastScrubIdx.current) {
+            lastScrubIdx.current = idx;
+            jumpTo(idx, true);
+          }
+        }}
         onPointerLeave={() => {
-          if (!scrubbing) setHoverFloat(null);
+          if (!scrubbing) setPointer(null);
         }}
         onPointerDown={(e) => {
+          if (e.button !== 0 || !e.isPrimary) return;
           e.preventDefault();
           e.currentTarget.setPointerCapture(e.pointerId);
           setScrubbing(true);
-          const track = trackRef.current;
-          if (!track) return;
-          const r = track.getBoundingClientRect();
-          const f = Math.max(0, Math.min(turns.length - 1, (e.clientY - r.top) / pitch - 0.5));
-          const idx = Math.round(f);
-          setHoverFloat(f);
+          const idx = updatePointer(e, true);
           lastScrubIdx.current = idx;
-          jumpTo(idx, false);
+          jumpTo(idx);
         }}
         onPointerUp={(e) => {
-          if (!scrubbing) return;
-          if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-            e.currentTarget.releasePointerCapture(e.pointerId);
-          }
-          setScrubbing(false);
-          lastScrubIdx.current = -1;
+          endDrag();
+          if (e.pointerType === "touch" || !e.currentTarget.matches(":hover")) setPointer(null);
+          else updatePointer(e, false);
         }}
         onPointerCancel={() => {
-          setScrubbing(false);
-          setHoverFloat(null);
-          lastScrubIdx.current = -1;
+          endDrag();
+          setPointer(null);
         }}
+        onLostPointerCapture={endDrag}
       >
         {turns.map((t, i) => {
           const isPrimary = i === primaryIdx;
           const isVisible = visibleSet.has(i);
           const isHovered = i === hoveredIdx;
-          const dist = hoverFloat != null ? Math.abs(i - hoverFloat) : 99;
-          const wave = hoverFloat != null ? Math.exp(-(dist * dist) / 3.4) : 0;
-
-          const baseW = isPrimary ? 19 : isVisible ? 15 : 10;
-          const width = Math.round(baseW + wave * 20);
-          const opacity = isPrimary
-            ? 1
-            : isVisible
-              ? 0.85
-              : Math.min(0.92, 0.24 + wave * 0.66);
+          const distance = pointer ? (i - pointer.index) * pitch : 0;
+          const wave = pointer ? pointer.strength * Math.exp(-(distance ** 2) / 600) : 0;
+          const baseW = isPrimary ? 21 : isVisible ? 15 : 10;
+          const width = baseW + (42 - baseW) * wave;
+          const opacity = isPrimary ? 1 : isVisible ? .85 : .32 + wave * .64;
 
           return (
             <div
@@ -301,7 +328,7 @@ export function ChatMinimap({
               <span
                 className="turn-tick-bar"
                 style={{
-                  width,
+                  transform: `scaleX(${width / 42})`,
                   opacity,
                 }}
               />
@@ -310,7 +337,7 @@ export function ChatMinimap({
         })}
       </div>
 
-      {hoveredTurn && (
+      {hoveredTurn && pointer && pointer.strength > .15 && (
         <div
           className="turn-preview"
           style={{ top: cardTop }}
@@ -332,7 +359,7 @@ export function ChatMinimap({
             {hoveredTurn.reply
               ? hoveredTurn.reply
               : hoveredTurn.live
-                ? "正在思考并生成回复…"
+                ? "正在思考并生成回复"
                 : hoveredTurn.toolCount > 0
                   ? `执行了 ${hoveredTurn.toolCount} 次工具调用`
                   : "暂无文本回复"}

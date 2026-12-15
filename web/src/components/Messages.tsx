@@ -126,7 +126,7 @@ export function MessageList({
   }, [currentCwd, messages, liveTools, canFork, forkSession, openSessionByFile]);
   const items = useMemo(() => groupRuns(messages, baseOffset), [messages, baseOffset]);
   const lastIdx = items.length - 1;
-  // 若最后一轮的助手消息已经在流式输出可见正文，隐藏「正在生成… / 正在思考…」胶囊，防止与回答重叠
+  // 若最后一轮的助手消息已经在流式输出可见正文，隐藏「正在生成 / 正在思考」胶囊，防止与回答重叠
   const lastItem = lastIdx >= 0 ? items[lastIdx] : null;
   const streamingTextVisible =
     live &&
@@ -137,7 +137,7 @@ export function MessageList({
       return tail.role === "assistant" && !!textOf(tail.content).trim();
     })();
   const showPending =
-    !!pending && !(streamingTextVisible && (pending === "正在生成…" || pending === "正在思考…"));
+    !!pending && !(streamingTextVisible && (pending === "正在生成" || pending === "正在思考"));
   return (
     <div className="chat-col">
       {items.map((it, i) => {
@@ -159,13 +159,11 @@ export function MessageList({
         return <Run key={it.key + (isLive ? "-live" : "")} msgs={it.msgs} startTs={it.startTs} ctx={ctx} live={isLive} />;
       })}
       {showPending && (
-        <div className="pending-row">
-          <span className="dots">
-            <i />
-            <i />
-            <i />
+        <div className="pending-row" role="status">
+          <span className="pending-grid" aria-hidden="true">
+            {Array.from({ length: 9 }, (_, i) => <i key={i} />)}
           </span>
-          <span className="pending-text">{pending}</span>
+          <span key={pending} className="pending-text">{pending}</span>
         </div>
       )}
       <ImageLightbox src={zoomSrc} onClose={closeZoom} />
@@ -366,7 +364,7 @@ function Run({
             ) : (
               <CheckCircle2 size={12} className="text-emerald-400/80" />
             )}
-            <span>{live ? "工作中…" : dur >= 1000 ? `工作了 ${fmtDurCN(dur)}` : "工作了"}</span>
+            <span>{live ? "工作中" : dur >= 1000 ? `工作了 ${fmtDurCN(dur)}` : "工作了"}</span>
             <span className="run-count">{toolCount} 次工具调用</span>
           </summary>
           <div className="run-body">{workNodes}</div>
@@ -475,7 +473,7 @@ function Msg({
   );
 }
 
-// 思考块：进行中显示「思考中… 3.2s」，结束后「思考了 3.4 秒」。
+// 思考块：进行中显示「思考中 3.2s」，结束后「思考了 3.4 秒」。
 // 时长只在本页实时观察到时才有；按思考文本记下来，轮次收尾重新挂载后还能显示。
 const thinkDur = new Map<string, number>();
 const thinkKey = (t: string) => t.length + ":" + t.slice(0, 120);
@@ -522,7 +520,7 @@ function ThinkingBlock({ text, active }: { text: string; active: boolean }) {
         </span>
         {active ? (
           <span className="think-live">
-            思考中… <span className="think-t">{(elapsed / 1000).toFixed(1)}s</span>
+            思考中 <span className="think-t">{(elapsed / 1000).toFixed(1)}s</span>
           </span>
         ) : dur != null ? (
           <span>思考了 {fmtThink(dur)}</span>

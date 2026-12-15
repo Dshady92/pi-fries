@@ -388,7 +388,7 @@ private fun TeamDetailScreen(
                         OutlinedTextField(
                             value = newTaskSubject,
                             onValueChange = { newTaskSubject = it },
-                            placeholder = { Text("添加新任务…", fontSize = 13.sp) },
+                            placeholder = { Text("添加新任务", fontSize = 13.sp) },
                             singleLine = true,
                             modifier = Modifier.weight(1f),
                         )
@@ -445,7 +445,7 @@ private fun TeamDetailScreen(
                         OutlinedTextField(
                             value = msgText,
                             onValueChange = { msgText = it },
-                            placeholder = { Text("发送指令给团队成员…", fontSize = 13.sp) },
+                            placeholder = { Text("发送指令给团队成员", fontSize = 13.sp) },
                             maxLines = 3,
                             modifier = Modifier.weight(1f),
                         )

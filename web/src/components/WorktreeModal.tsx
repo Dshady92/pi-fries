@@ -201,7 +201,7 @@ export function WorktreeMergeModal({
           {loading ? (
             <div className="py-6 flex items-center justify-center gap-2 text-xs text-fg-3">
               <Loader2 size={14} className="animate-spin text-blue-400" />
-              <span>正在计算分支提交与差异…</span>
+              <span>正在计算分支提交与差异</span>
             </div>
           ) : (
             <>
@@ -215,7 +215,7 @@ export function WorktreeMergeModal({
                       </div>
                     ))}
                     {commits.length > 8 && (
-                      <div className="text-[11px] text-fg-3 px-2 py-1">…还有 {commits.length - 8} 条提交</div>
+                      <div className="text-[11px] text-fg-3 px-2 py-1">还有 {commits.length - 8} 条提交</div>
                     )}
                   </div>
                 </div>

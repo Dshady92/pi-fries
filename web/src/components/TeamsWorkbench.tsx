@@ -60,7 +60,7 @@ function fmtClock(ts?: number | null): string {
 function memberStatusMeta(status: string) {
   switch (status) {
     case "starting":
-      return { label: "冷启动中…", cls: "starting", icon: <Loader2 size={11} className="animate-spin" /> };
+      return { label: "冷启动中", cls: "starting", icon: <Loader2 size={11} className="animate-spin" /> };
     case "running":
       return { label: "运行中", cls: "running", icon: <Loader2 size={11} className="animate-spin" /> };
     case "completed":
@@ -408,7 +408,7 @@ export function TeamsWorkbench() {
             {loadingDetail && !activeTeam ? (
               <div className="teams-center-empty">
                 <Loader2 size={20} className="animate-spin text-blue-400" />
-                <span>正在加载团队拓扑…</span>
+                <span>正在加载团队拓扑</span>
               </div>
             ) : !activeTeam ? (
               <div className="teams-center-empty">
@@ -673,7 +673,7 @@ export function TeamsWorkbench() {
                         <input
                           value={newTaskSubject}
                           onChange={(e) => setNewTaskSubject(e.target.value)}
-                          placeholder="新增团队任务…"
+                          placeholder="新增团队任务"
                           onKeyDown={(e) => e.key === "Enter" && void handleAddTask()}
                         />
                         <select value={newTaskOwner} onChange={(e) => setNewTaskOwner(e.target.value)}>
@@ -768,8 +768,8 @@ export function TeamsWorkbench() {
                         onChange={(e) => setMsgText(e.target.value)}
                         placeholder={
                           isSwarm
-                            ? `向 ${msgTarget === "all" ? "Swarm 全体" : "@" + msgTarget} 发送引导指令…`
-                            : `向 ${msgTarget === "all" ? "团队全员" : msgTarget} 发送消息或新指令…`
+                            ? `向 ${msgTarget === "all" ? "Swarm 全体" : "@" + msgTarget} 发送引导指令`
+                            : `向 ${msgTarget === "all" ? "团队全员" : msgTarget} 发送消息或新指令`
                         }
                         onKeyDown={(e) => {
                           if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -834,7 +834,7 @@ export function TeamsWorkbench() {
                       {inspector.loading && inspector.messages.length === 0 ? (
                         <div className="teams-empty-sm">
                           <Loader2 size={16} className="animate-spin text-blue-400 mx-auto mb-1" />
-                          正在读取成员对话…
+                          正在读取成员对话
                         </div>
                       ) : inspector.messages.length === 0 ? (
                         <div className="teams-empty-sm">该成员尚未产生消息输出。</div>
@@ -842,7 +842,7 @@ export function TeamsWorkbench() {
                         <MessageList
                           messages={inspector.messages}
                           live={inspector.running}
-                          pending={inspector.running ? "成员正在执行…" : null}
+                          pending={inspector.running ? "成员正在执行" : null}
                         />
                       )}
                     </div>
@@ -854,7 +854,7 @@ export function TeamsWorkbench() {
                             className="teams-feed-ta"
                             value={msgText}
                             onChange={(e) => setMsgText(e.target.value)}
-                            placeholder={`直接向 ${inspector.member.name} 发送引导消息…`}
+                            placeholder={`直接向 ${inspector.member.name} 发送引导消息`}
                             onKeyDown={(e) => {
                               if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                                 e.preventDefault();
@@ -1524,7 +1524,7 @@ function CreateTeamModal({ onClose }: { onClose: () => void }) {
               rows={2}
               value={goal}
               onChange={(e) => setGoal(e.target.value)}
-              placeholder="描述本次多 Agent 协作需要完成的总目标、验收标准或约束…"
+              placeholder="描述本次多 Agent 协作需要完成的总目标、验收标准或约束"
             />
           </label>
 
@@ -1619,7 +1619,7 @@ function CreateTeamModal({ onClose }: { onClose: () => void }) {
                     className="teams-draft-prompt"
                     value={m.prompt}
                     onChange={(e) => updateMember(idx, { prompt: e.target.value })}
-                    placeholder="分配给该成员的具体任务指令…"
+                    placeholder="分配给该成员的具体任务指令"
                   />
                 </div>
               );

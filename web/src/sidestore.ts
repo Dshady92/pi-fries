@@ -183,7 +183,7 @@ export const useSide = create<SideState>((set, get) => {
       set({
         messages: [...get().messages, { role: "user", content: localContent, _local: true, _steer: running }],
         running: true,
-        pending: file ? (running ? get().pending : "正在思考…") : "正在建立侧聊会话…",
+        pending: file ? (running ? get().pending : "正在思考") : "正在建立侧聊会话",
       });
       try {
         if (!file) {
@@ -192,7 +192,7 @@ export const useSide = create<SideState>((set, get) => {
           file = r.state?.sessionFile || null;
           if (!file) throw new Error("没有拿到侧聊会话文件");
           if (get().parent?.file !== p.file) return;
-          set({ file, pending: "正在思考…" });
+          set({ file, pending: "正在思考" });
         }
         const prefix = get().ctxSent ? "" : ctxPrefix(useStore.getState().messages);
         set({ ctxSent: true });
@@ -230,14 +230,14 @@ export const useSide = create<SideState>((set, get) => {
       const t = String(ev.type || "");
       const f = ev.file ? lc(ev.file) : "";
       if (t === "host_spawning") {
-        if (String(ev.key || "") === "sess:" + lc(file)) set({ pending: "正在打开 pi（首次需加载扩展，约 15–25 秒）…" });
+        if (String(ev.key || "") === "sess:" + lc(file)) set({ pending: "正在打开 pi（首次需加载扩展，约 15–25 秒）" });
         return;
       }
       // 只认带 file 且是当前侧聊的事件
       if (!f || f !== lc(file)) return;
       switch (t) {
         case "agent_start":
-          set({ running: true, pending: get().pending || "正在思考…" });
+          set({ running: true, pending: get().pending || "正在思考" });
           break;
         case "message_start": {
           const m = ev.message as PiMessage | undefined;
@@ -246,7 +246,7 @@ export const useSide = create<SideState>((set, get) => {
             const msgs = get().messages.map((x) => (x._steer ? { ...x, _steer: false } : x));
             msgs.push({ ...m, content: Array.isArray(m.content) ? m.content : [] });
             streamIdx = msgs.length - 1;
-            set({ messages: msgs, pending: "正在生成…" });
+            set({ messages: msgs, pending: "正在生成" });
           } else {
             put(m);
           }
@@ -258,7 +258,7 @@ export const useSide = create<SideState>((set, get) => {
           const hasText = !!m && !!textOf(m.content).trim();
           let nextPending = get().pending;
           if (d.type === "text_delta" || hasText) nextPending = null;
-          else if (d.type === "thinking_delta") nextPending = "正在思考…";
+          else if (d.type === "thinking_delta") nextPending = "正在思考";
           if (m && streamIdx >= 0 && streamIdx < get().messages.length) {
             const msgs = get().messages.slice();
             msgs[streamIdx] = m;
@@ -275,7 +275,7 @@ export const useSide = create<SideState>((set, get) => {
             const msgs = get().messages.slice();
             msgs[streamIdx] = m;
             streamIdx = -1;
-            set({ messages: msgs, pending: get().running ? "正在思考…" : null });
+            set({ messages: msgs, pending: get().running ? "正在思考" : null });
           } else {
             put(m, "end");
           }
@@ -286,7 +286,7 @@ export const useSide = create<SideState>((set, get) => {
           if (!id) break;
           set({
             liveTools: { ...get().liveTools, [id]: { name: ev.toolName, out: "", running: true } },
-            pending: `正在执行 ${ev.toolName || "工具"}…`,
+            pending: `正在执行 ${ev.toolName || "工具"}`,
           });
           break;
         }
@@ -307,7 +307,7 @@ export const useSide = create<SideState>((set, get) => {
               ...get().liveTools,
               [id]: { ...lt, out: textOf(content), running: false, isError: !!ev.isError, durationMs: ev.durationMs },
             },
-            pending: "正在思考…",
+            pending: "正在思考",
           });
           put({ role: "toolResult", toolCallId: id, content, isError: !!ev.isError, durationMs: ev.durationMs });
           break;

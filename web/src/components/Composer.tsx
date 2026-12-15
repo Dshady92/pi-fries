@@ -385,7 +385,7 @@ export function Composer({ ref }: { ref?: React.Ref<ComposerHandle> }) {
                 <Search size={12} />
                 <input
                   value={refSearch}
-                  placeholder="搜索会话标题…"
+                  placeholder="搜索会话标题"
                   autoFocus
                   onMouseDown={(e) => e.stopPropagation()}
                   onChange={(e) => setRefSearch(e.target.value)}
@@ -492,11 +492,11 @@ export function Composer({ ref }: { ref?: React.Ref<ComposerHandle> }) {
                 ? "先选择一个会话"
                 : running
                   ? supportsSteer
-                    ? "引导或排队后续消息…"
+                    ? "引导或排队后续消息"
                     : activeToolCount > 0
-                      ? "后台任务运行中，可直接发送消息继续对话…"
-                      : "可随时发送新消息继续对话…"
-                  : "输入消息、@ 引用会话、/ 打开命令，或粘贴文件地址/图片…"
+                      ? "后台任务运行中，可直接发送消息继续对话"
+                      : "可随时发送新消息继续对话"
+                  : "输入消息、@ 引用会话、/ 打开命令，或粘贴文件地址/图片"
             }
             onChange={(e) => {
               setText(e.target.value);
@@ -1035,7 +1035,7 @@ function ModelPicker() {
             <input
               ref={inputRef}
               value={query}
-              placeholder="搜索模型或提供商…"
+              placeholder="搜索模型或提供商"
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === "Enter" && groups.length > 0 && groups[0][1].length > 0) {
@@ -1051,7 +1051,7 @@ function ModelPicker() {
             {loading && !models.length && (
               <div className="dpick-empty flex items-center justify-center gap-2">
                 <Loader2 size={13} className="spin" />
-                正在加载模型列表…
+                正在加载模型列表
               </div>
             )}
             {!loading && models.length > 0 && visibleModels.length === 0 && (

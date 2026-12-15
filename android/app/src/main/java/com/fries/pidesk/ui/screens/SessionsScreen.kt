@@ -164,7 +164,7 @@ fun SessionsScreen(
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
-                    placeholder = { Text("搜索会话标题或项目…", fontSize = 13.5.sp) },
+                    placeholder = { Text("搜索会话标题或项目", fontSize = 13.5.sp) },
                     leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
                     trailingIcon = if (query.isNotEmpty()) {
                         {

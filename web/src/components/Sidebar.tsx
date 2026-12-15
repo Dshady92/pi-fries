@@ -120,7 +120,7 @@ export function Sidebar({
           <Search size={13} className="shrink-0" />
           <input
             className="flex-1 min-w-0 bg-transparent outline-none text-fg placeholder:text-fg-3 text-[12.5px]"
-            placeholder="搜索会话或项目…"
+            placeholder="搜索会话或项目"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />
@@ -162,7 +162,7 @@ export function Sidebar({
         {loading && sessions.length === 0 && (
           <div className="px-3 py-3 text-fg-3 flex items-center gap-2 text-xs">
             <Loader2 size={13} className="spin text-blue-400" />
-            <span>扫描会话中…</span>
+            <span>扫描会话中</span>
           </div>
         )}
         {!loading && groups.length === 0 && search.trim() && (

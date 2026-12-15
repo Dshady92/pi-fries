@@ -170,7 +170,7 @@ fun SideChatSheet(
                 OutlinedTextField(
                     value = input,
                     onValueChange = { input = it },
-                    placeholder = { Text("在侧聊中提问…", fontSize = 13.5.sp) },
+                    placeholder = { Text("在侧聊中提问", fontSize = 13.5.sp) },
                     maxLines = 4,
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.weight(1f),

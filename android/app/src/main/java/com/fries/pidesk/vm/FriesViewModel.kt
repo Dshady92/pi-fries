@@ -488,7 +488,7 @@ class FriesViewModel(app: Application) : AndroidViewModel(app) {
                         sessionStats = res.stats,
                         todos = todos,
                         running = res.running,
-                        pendingStatus = if (res.spawning) "正在启动引擎…" else "",
+                        pendingStatus = if (res.spawning) "正在启动引擎" else "",
                         openingSession = false,
                     )
                 }
@@ -606,11 +606,11 @@ class FriesViewModel(app: Application) : AndroidViewModel(app) {
                 if (target.isDraft) {
                     var targetCwd = target.cwd
                     if (target.useWorktree) {
-                        _state.update { it.copy(pendingStatus = "正在创建 Git Worktree…") }
+                        _state.update { it.copy(pendingStatus = "正在创建 Git Worktree") }
                         val wt = api.createWorktree(target.cwd, target.worktreeName.ifBlank { null })
                         targetCwd = wt.path
                     }
-                    _state.update { it.copy(pendingStatus = "正在初始化会话…") }
+                    _state.update { it.copy(pendingStatus = "正在初始化会话") }
                     val created = api.createNewSession(targetCwd, target.backend)
                     val newFile = created.sessionFile.orEmpty()
                     target = target.copy(
@@ -658,7 +658,7 @@ class FriesViewModel(app: Application) : AndroidViewModel(app) {
                         it.copy(
                             messages = it.messages + optimistic,
                             running = true,
-                            pendingStatus = "思考中…",
+                            pendingStatus = "思考中",
                         )
                     }
                 }
@@ -889,7 +889,7 @@ class FriesViewModel(app: Application) : AndroidViewModel(app) {
                         sideChat = it.sideChat.copy(
                             messages = it.sideChat.messages + optimistic,
                             running = true,
-                            pendingText = "思考中…",
+                            pendingText = "思考中",
                         )
                     )
                 }
@@ -1423,10 +1423,10 @@ class FriesViewModel(app: Application) : AndroidViewModel(app) {
     private fun applyStreamEventToMainChat(type: String, ev: JsonObject) {
         when (type) {
             "host_spawning" -> {
-                _state.update { it.copy(pendingStatus = "正在启动引擎…") }
+                _state.update { it.copy(pendingStatus = "正在启动引擎") }
             }
             "agent_start" -> {
-                _state.update { it.copy(running = true, pendingStatus = "思考中…") }
+                _state.update { it.copy(running = true, pendingStatus = "思考中") }
             }
             "message_start" -> {
                 val msgObj = ev["message"] as? JsonObject ?: return
@@ -1508,7 +1508,7 @@ class FriesViewModel(app: Application) : AndroidViewModel(app) {
                     val nextTraces = s.traces.mapIndexed { idx, tr ->
                         if (idx == 0 && tr.status == "running") tr.copy(toolCount = tr.toolCount + 1) else tr
                     }
-                    s.copy(liveTools = nextLive, todos = todos, traces = nextTraces, pendingStatus = "执行 $name…")
+                    s.copy(liveTools = nextLive, todos = todos, traces = nextTraces, pendingStatus = "执行 $name")
                 }
             }
             "tool_execution_update" -> {
@@ -1593,7 +1593,7 @@ class FriesViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun applyStreamEventToSideChat(type: String, ev: JsonObject) {
         when (type) {
-            "agent_start" -> _state.update { it.copy(sideChat = it.sideChat.copy(running = true, pendingText = "思考中…")) }
+            "agent_start" -> _state.update { it.copy(sideChat = it.sideChat.copy(running = true, pendingText = "思考中")) }
             "message_start" -> {
                 val msgObj = ev["message"] as? JsonObject ?: return
                 val msg = runCatching { api.json.decodeFromJsonElement<PiMessage>(msgObj) }.getOrNull() ?: return

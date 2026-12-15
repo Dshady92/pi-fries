@@ -550,7 +550,7 @@ export default function App() {
                           {loadingOlder ? (
                             <>
                               <Loader2 size={12} className="spin" />
-                              <span>正在加载…</span>
+                              <span>正在加载</span>
                             </>
                           ) : (
                             <>

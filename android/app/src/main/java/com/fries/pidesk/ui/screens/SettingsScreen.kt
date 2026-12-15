@@ -119,7 +119,7 @@ private fun AppearanceSection(state: FriesUiState, vm: FriesViewModel) {
         Text(state.activeProfile?.name ?: "-", color = colors.fg, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
         Text(state.activeProfile?.baseUrl ?: "-", color = colors.fg3, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
         Text(
-            if (state.wsConnected) "● WebSocket 实时通道已连接" else "● WebSocket 重连中…",
+            if (state.wsConnected) "● WebSocket 实时通道已连接" else "● WebSocket 重连中",
             color = if (state.wsConnected) colors.ok else colors.warn,
             fontSize = 12.sp,
         )
@@ -460,7 +460,7 @@ private fun ModelsSection(state: FriesUiState, vm: FriesViewModel) {
         OutlinedTextField(
             value = search,
             onValueChange = { search = it },
-            placeholder = { Text("筛选模型…") },
+            placeholder = { Text("筛选模型") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )

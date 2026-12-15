@@ -5,6 +5,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.*
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -24,6 +27,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -46,6 +53,34 @@ import com.fries.pidesk.vm.MainTab
 import com.fries.pidesk.vm.WorkspaceTab
 import kotlinx.coroutines.launch
 import java.util.UUID
+
+@Composable
+private fun ActivityGrid() {
+    val accent = LocalFriesColors.current.accent
+    val cycle = rememberInfiniteTransition(label = "activity")
+    val phase by cycle.animateFloat(
+        initialValue = 0f,
+        targetValue = 1400f,
+        animationSpec = infiniteRepeatable(tween(1400, easing = LinearEasing)),
+        label = "diagonal wave",
+    )
+    Canvas(Modifier.size(16.dp)) {
+        val unit = size.width / 16
+        val time = phase
+        for (row in 0..2) for (col in 0..2) {
+            val t = ((time + (row + col) * 100) % 1400) / 350
+            val pulse = (1f - kotlin.math.abs(t - 1f)).coerceAtLeast(0f)
+            val side = unit * (2.88f + 1.12f * pulse)
+            drawRoundRect(
+                color = accent,
+                topLeft = Offset((2 + col * 6) * unit - side / 2, (2 + row * 6) * unit - side / 2),
+                size = Size(side, side),
+                cornerRadius = CornerRadius(unit),
+                alpha = .35f + .65f * pulse,
+            )
+        }
+    }
+}
 
 private val THINKING_LEVELS = listOf("off", "minimal", "low", "medium", "high", "xhigh", "max")
 private val DEFAULT_ACP_MODES = listOf(
@@ -313,8 +348,10 @@ fun ChatScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier.padding(vertical = 4.dp),
                             ) {
-                                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = colors.ok)
-                                Text(state.pendingStatus, color = colors.fg3, fontSize = 12.5.sp)
+                                ActivityGrid()
+                                Crossfade(state.pendingStatus, animationSpec = tween(180), label = "status") {
+                                    Text(it, color = colors.fg2, fontSize = 12.5.sp)
+                                }
                             }
                         }
                     }
@@ -472,7 +509,7 @@ fun ChatScreen(
                     onValueChange = { vm.updateDraftText(it) },
                     placeholder = {
                         Text(
-                            if (state.running && currentBackendInfo.capabilities.steer) "输入引导消息 (Steer)…" else "输入消息，或 / 调用指令…",
+                            if (state.running && currentBackendInfo.capabilities.steer) "输入引导消息 (Steer)" else "输入消息，或 / 调用指令",
                             fontSize = 13.5.sp,
                         )
                     },
@@ -490,7 +527,7 @@ fun ChatScreen(
                         ) {
                             Icon(Icons.Outlined.Stop, contentDescription = "停止")
                         }
-                        if (draft.text.isNotBlank()) {
+                        AnimatedVisibility(visible = draft.text.isNotBlank()) {
                             FilledIconButton(
                                 onClick = {
                                     val m = if (currentBackendInfo.capabilities.steer) "steer" else "prompt"
@@ -504,13 +541,22 @@ fun ChatScreen(
                         }
                     }
                 } else {
+                    val ready = draft.text.isNotBlank() || draft.images.isNotEmpty()
+                    val sendScale by animateFloatAsState(
+                        if (ready) 1f else .82f,
+                        animationSpec = spring(dampingRatio = .6f, stiffness = 500f),
+                        label = "send ready",
+                    )
                     FilledIconButton(
                         onClick = { vm.sendCurrentPrompt("prompt") },
-                        enabled = draft.text.isNotBlank() || draft.images.isNotEmpty(),
+                        enabled = ready,
                         colors = IconButtonDefaults.filledIconButtonColors(containerColor = colors.accent, contentColor = colors.onAccent),
                         modifier = Modifier.size(44.dp),
                     ) {
-                        Icon(Icons.Outlined.ArrowUpward, contentDescription = "发送")
+                        Icon(
+                            Icons.Outlined.ArrowUpward, contentDescription = "发送",
+                            modifier = Modifier.graphicsLayer { scaleX = sendScale; scaleY = sendScale },
+                        )
                     }
                 }
             }
@@ -892,12 +938,12 @@ private fun AssistantRunView(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     if (run.isLive) {
-                        CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 1.8.dp, color = colors.ok)
+                        ActivityGrid()
                     } else {
                         Icon(Icons.Outlined.BuildCircle, contentDescription = null, tint = colors.fg3, modifier = Modifier.size(16.dp))
                     }
                     Text(
-                        if (run.isLive) "工作中… (${run.toolCount} 次工具调用)" else "已完成 · ${run.toolCount} 次工具调用",
+                        if (run.isLive) "工作中 (${run.toolCount} 次工具调用)" else "已完成 · ${run.toolCount} 次工具调用",
                         color = colors.fg2,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
@@ -1071,7 +1117,7 @@ private fun ModelPickerSheet(
             OutlinedTextField(
                 value = q,
                 onValueChange = { q = it },
-                placeholder = { Text("搜索模型或供应商…") },
+                placeholder = { Text("搜索模型或供应商") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
             )

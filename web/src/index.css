@@ -66,9 +66,15 @@ body {
   0% { transform: scale(1); opacity: .75; }
   100% { transform: scale(2.7); opacity: 0; }
 }
-@keyframes pd-bounce {
-  0%, 80%, 100% { transform: translateY(0); opacity: .35; }
-  40% { transform: translateY(-3.5px); opacity: 1; }
+@keyframes pd-pixel {
+  0%, 50%, 100% { scale: .72; opacity: .35; }
+  25% { scale: 1; opacity: 1; }
+}
+@keyframes pd-status-in {
+  from { opacity: 0; translate: 0 4px; }
+}
+@keyframes pd-action-in {
+  from { scale: .78; translate: 0 3px; }
 }
 @keyframes pd-eq {
   0%, 100% { transform: scaleY(0.35); opacity: .55; }
@@ -2102,26 +2108,29 @@ body {
   contain: layout paint;
   animation: pd-msg-in .22s var(--ease-out);
 }
-.pending-row .dots { display: inline-flex; gap: 4px; align-items: center; }
-.pending-row .dots i {
-  width: 5px;
-  height: 5px;
-  border-radius: 999px;
-  background: linear-gradient(135deg, #60a5fa, #818cf8);
-  box-shadow: 0 0 8px #60a5fa88;
-  animation: pd-bounce 1.15s ease-in-out infinite;
+.pending-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 4px);
+  gap: 2px;
 }
-.pending-row .dots i:nth-child(2) { animation-delay: .16s; }
-.pending-row .dots i:nth-child(3) { animation-delay: .32s; }
-.pending-text {
-  background: linear-gradient(90deg, var(--color-fg-3) 0%, #f8fafc 45%, #93c5fd 60%, var(--color-fg-3) 95%);
-  background-size: 220% auto;
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  animation: pd-text-shine 2.1s linear infinite;
+.pending-grid i {
+  height: 4px;
+  border-radius: 1px;
+  background: var(--color-accent);
 }
-
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion="reduced"]) {
+    .pending-grid i { animation: pd-pixel 1.4s ease-in-out infinite; }
+    .pending-grid :is(:nth-child(2), :nth-child(4)) { animation-delay: -.1s; }
+    .pending-grid :is(:nth-child(3), :nth-child(5), :nth-child(7)) { animation-delay: -.2s; }
+    .pending-grid :is(:nth-child(6), :nth-child(8)) { animation-delay: -.3s; }
+    .pending-grid :nth-child(9) { animation-delay: -.4s; }
+    .pending-text { animation: pd-status-in .2s var(--ease-out), pd-text-shine 2.1s linear infinite; }
+    .btn-stop, .btn-run-act { animation: pd-action-in .24s var(--ease-spring); }
+    .btn-run-act.follow { animation-delay: 45ms; animation-fill-mode: backwards; }
+    .btn-stop > svg { animation: pd-pop-in .22s var(--ease-spring); }
+  }
+}
 .msg-u.steer { flex-direction: column; align-items: flex-end; }
 .steer-tag {
   display: inline-flex;
@@ -3183,7 +3192,7 @@ body.row-resizing { cursor: row-resize; user-select: none; }
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
-  .think-live, .pending-text { animation: none; background: none; color: var(--color-fg-2); }
+  .think-live, .pending-row .pending-text { animation: none; background: none; color: var(--color-fg-2); }
 }
 
 /* ---------- 左侧对话波形时间轴导览条 (ChatMinimap) ---------- */
@@ -3211,26 +3220,40 @@ body.row-resizing { cursor: row-resize; user-select: none; }
   flex-direction: column;
   align-items: flex-start;
   justify-content: center;
-  padding: 12px 14px 12px 4px;
-  margin: -12px -14px -12px -4px;
+  padding: 0 10px 0 6px;
+  margin-left: -6px;
   cursor: pointer;
   touch-action: none;
 }
 .turn-rail.scrubbing .turn-rail-track { cursor: grabbing; }
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion="reduced"]) .turn-rail-track:not(:hover) .turn-tick-row {
+    opacity: calc(.68 + var(--scroll-energy, 0) * .32);
+    transform-origin: left;
+    transform: scaleX(calc(1 + var(--scroll-energy, 0) * .32));
+    transition: opacity .38s ease-out, transform .38s var(--ease-out);
+  }
+  :root:not([data-motion="reduced"]) .turn-rail-track:is(:hover, [data-scrolling]) .turn-tick-row {
+    transition: opacity .12s ease-out, transform .14s var(--ease-out);
+  }
+}
 .turn-tick-row {
   display: flex;
   align-items: center;
   justify-content: flex-start;
   width: 42px;
+  pointer-events: none;
 }
 .turn-tick-bar {
   display: block;
+  width: 42px;
+  max-height: 65%;
   height: 2px;
   border-radius: 99px;
   background: rgba(255, 255, 255, 0.72);
   transform-origin: left center;
   transition:
-    width .16s var(--ease-out),
+    transform .18s var(--ease-out),
     opacity .16s var(--ease-out),
     background .16s ease,
     height .16s ease,
@@ -3242,9 +3265,9 @@ body.row-resizing { cursor: row-resize; user-select: none; }
   box-shadow: 0 0 6px rgba(255, 255, 255, 0.25);
 }
 .turn-tick-row.primary .turn-tick-bar {
-  background: #ffffff;
-  height: 2.5px;
-  box-shadow: 0 0 10px rgba(255, 255, 255, 0.55);
+  background: color-mix(in srgb, var(--color-accent) 55%, white);
+  height: 3px;
+  box-shadow: 0 0 9px color-mix(in srgb, var(--color-accent) 52%, transparent);
 }
 .turn-tick-row.hovered .turn-tick-bar {
   background: #ffffff;
@@ -3344,10 +3367,7 @@ body.row-resizing { cursor: row-resize; user-select: none; }
   .turn-rail { left: 10px; }
 }
 @container chatstage (max-width: 830px) {
-  .turn-rail {
-    opacity: 0;
-    pointer-events: none;
-  }
+  .turn-rail { display: none; }
 }
 
 /* ---------- 顶部历史消息加载栏 ---------- */
@@ -3823,10 +3843,6 @@ body.row-resizing { cursor: row-resize; user-select: none; }
   background: linear-gradient(180deg, var(--color-surface-2), var(--color-surface));
   border-color: color-mix(in srgb, var(--color-accent) 32%, var(--color-line));
   box-shadow: 0 4px 18px rgba(0, 0, 0, 0.35), 0 0 16px color-mix(in srgb, var(--color-accent) 12%, transparent);
-}
-.pending-row .dots i {
-  background: linear-gradient(135deg, var(--color-accent), var(--color-accent-2));
-  box-shadow: 0 0 8px color-mix(in srgb, var(--color-accent) 55%, transparent);
 }
 .pending-text {
   background: linear-gradient(90deg, var(--color-fg-3) 0%, var(--color-fg) 45%, color-mix(in srgb, var(--color-accent) 75%, var(--color-fg)) 60%, var(--color-fg-3) 95%);

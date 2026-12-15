@@ -356,7 +356,7 @@ export function McpSettingsTab() {
       {loading ? (
         <div className="py-6 text-center text-fg-3 text-[12px]">
           <Loader2 size={15} className="animate-spin inline mr-1.5" />
-          读取中…
+          读取中
         </div>
       ) : allItems.length === 0 ? (
         <div className="py-6 text-center text-fg-3 text-[12px]">

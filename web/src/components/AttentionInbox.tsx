@@ -233,7 +233,7 @@ export function AttentionInbox({ onPick }: { onPick?: () => void }) {
           ))}
           {doneSessions.length > 6 && (
             <div className="text-[10.5px] text-fg-3 px-2 py-0.5">
-              还有 {doneSessions.length - 6} 个已完成未查看会话…
+              还有 {doneSessions.length - 6} 个已完成未查看会话
             </div>
           )}
         </div>

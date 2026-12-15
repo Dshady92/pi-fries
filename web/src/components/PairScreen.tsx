@@ -75,7 +75,7 @@ export function PairScreen() {
 
   const startOneClick = async () => {
     setErr(null);
-    setInfo("已向电脑端发送配对请求，请在电脑上点击「允许配对」…");
+    setInfo("已向电脑端发送配对请求，请在电脑上点击「允许配对」");
     try {
       const r = await api<{ id: string }>("/pair/request", { name });
       setReqId(r.id);
@@ -133,7 +133,7 @@ export function PairScreen() {
           {reqId ? (
             <>
               <Loader2 size={15} className="spin" />
-              <span>等待电脑端点击「允许」…</span>
+              <span>等待电脑端点击「允许」</span>
             </>
           ) : (
             <>

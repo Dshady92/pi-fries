@@ -347,7 +347,7 @@ export function DiffReviewPanel() {
                     {d?.loading && (
                       <div className="wb-diff-msg">
                         <Loader2 size={12} className="animate-spin" />
-                        <span>加载 Diff…</span>
+                        <span>加载 Diff</span>
                       </div>
                     )}
                     {!d?.loading && d?.error && <div className="wb-diff-msg err">{d.error}</div>}

@@ -798,9 +798,9 @@ export const useStore = create<State>((set, get) => {
                 todos,
                 running: d.running ?? false,
                 pending: d.spawning
-                  ? "正在打开 pi（首次需加载扩展，约 15–25 秒）…"
+                  ? "正在打开 pi（首次需加载扩展，约 15–25 秒）"
                   : d.running
-                    ? "正在运行…"
+                    ? "正在运行"
                     : null,
               });
             })
@@ -823,7 +823,7 @@ export const useStore = create<State>((set, get) => {
         error: null,
         sstate: null,
         running: !!s.running,
-        pending: s.running ? "正在运行…" : null,
+        pending: s.running ? "正在运行" : null,
         liveTools: {},
         queued: [],
         stats: null,
@@ -847,9 +847,9 @@ export const useStore = create<State>((set, get) => {
         if (get().current?.file !== s.file) return;
         const isRunning = d.running ?? !!s.running;
         const pending = d.spawning
-          ? "正在打开 pi（首次需加载扩展，约 15–25 秒）…"
+          ? "正在打开 pi（首次需加载扩展，约 15–25 秒）"
           : isRunning
-            ? "正在运行…"
+            ? "正在运行"
             : null;
         const msgs = d.messages || [];
         const tot = d.total || msgs.length;
@@ -1258,7 +1258,7 @@ export const useStore = create<State>((set, get) => {
         const key = String(ev.key || "");
         const sf = key.startsWith("sess:") ? lc(key.slice(5)) : "";
         const rt = sf ? readRuntime(sf) : null;
-        if (rt) writeRuntime(sf, { ...rt, pending: "正在打开 pi（首次需加载扩展，约 15–25 秒）…" });
+        if (rt) writeRuntime(sf, { ...rt, pending: "正在打开 pi（首次需加载扩展，约 15–25 秒）" });
         return;
       }
 
@@ -1337,7 +1337,7 @@ export const useStore = create<State>((set, get) => {
 
       switch (t) {
         case "agent_start":
-          writeRuntime(f, { ...rt, running: true, pending: rt.pending || "正在思考…" });
+          writeRuntime(f, { ...rt, running: true, pending: rt.pending || "正在思考" });
           break;
         case "message_start": {
           const m = ev.message as PiMessage | undefined;
@@ -1346,7 +1346,7 @@ export const useStore = create<State>((set, get) => {
             // 模型开始处理了，引导标记可以撤掉
             const msgs = rt.messages.map((x) => (x._steer ? { ...x, _steer: false } : x));
             msgs.push({ ...m, content: Array.isArray(m.content) ? m.content : [] });
-            writeRuntime(f, { ...rt, messages: msgs, streamIdx: msgs.length - 1, pending: "正在生成…" });
+            writeRuntime(f, { ...rt, messages: msgs, streamIdx: msgs.length - 1, pending: "正在生成" });
           } else {
             const nextQueued = popMatchedQueued(rt.queued, m);
             writeRuntime(f, { ...rt, messages: upsertMessage(rt.messages, m, "start"), queued: nextQueued });
@@ -1391,7 +1391,7 @@ export const useStore = create<State>((set, get) => {
             );
           let nextPending = rt.pending;
           if (d.type === "text_delta" || hasDraftText) nextPending = null;
-          else if (d.type === "thinking_delta") nextPending = "正在思考…";
+          else if (d.type === "thinking_delta") nextPending = "正在思考";
 
           // 首次出现可见内容或 toolcall_start 时立刻同步提交，与清除 pending 在同一帧原子切换，避免 80ms 竞态导致残影/重叠
           if ((d.type === "toolcall_start" || (!hadVisible && hasDraftVisible)) && nextDraft) {
@@ -1444,7 +1444,7 @@ export const useStore = create<State>((set, get) => {
               todos: nextTodos,
               streamIdx: -1,
               pendingDraft: null,
-              pending: rt.running ? "正在思考…" : null,
+              pending: rt.running ? "正在思考" : null,
             });
           } else {
             const nextQueued = popMatchedQueued(rt.queued, m);
@@ -1471,7 +1471,7 @@ export const useStore = create<State>((set, get) => {
             ...rt,
             todos: nextTodos,
             liveTools: { ...rt.liveTools, [id]: { name: ev.toolName, out: "", running: true } },
-            pending: `正在执行 ${ev.toolName || "工具"}…`,
+            pending: `正在执行 ${ev.toolName || "工具"}`,
           });
           break;
         }
@@ -1505,7 +1505,7 @@ export const useStore = create<State>((set, get) => {
               ...rt.liveTools,
               [id]: { ...lt, out: textOf(content), running: false, isError: !!ev.isError, durationMs: ev.durationMs },
             },
-            pending: "正在思考…",
+            pending: "正在思考",
             // 结果先补一条 toolResult，pi 后面回推的同 id 消息会替换它
             messages: upsertMessage(
               rt.messages,
@@ -1556,10 +1556,10 @@ export const useStore = create<State>((set, get) => {
           running: true,
           queued: [],
           pending: useWorktree
-            ? "正在创建隔离 Git Worktree…"
+            ? "正在创建隔离 Git Worktree"
             : draftBackend.startsWith("acp:")
-              ? `正在启动 ${draftBackend.replace("acp:", "")}…`
-              : "正在创建新会话…",
+              ? `正在启动 ${draftBackend.replace("acp:", "")}`
+              : "正在创建新会话",
           error: null,
         });
         let file = "";
@@ -1584,8 +1584,8 @@ export const useStore = create<State>((set, get) => {
             if (get().current?._draft) {
               set({
                 pending: draftBackend.startsWith("acp:")
-                  ? `正在启动 ${draftBackend.replace("acp:", "")}…`
-                  : "正在创建新会话…",
+                  ? `正在启动 ${draftBackend.replace("acp:", "")}`
+                  : "正在创建新会话",
               });
             }
           }
@@ -1640,7 +1640,7 @@ export const useStore = create<State>((set, get) => {
               current: realSession,
               sessions: nextSessions,
               sstate: mergedState,
-              pending: "正在思考…",
+              pending: "正在思考",
             });
           } else {
             set({ sessions: nextSessions });
@@ -1651,7 +1651,7 @@ export const useStore = create<State>((set, get) => {
               sstate: mergedState,
               stats: null,
               running: true,
-              pending: "正在思考…",
+              pending: "正在思考",
               liveTools: {},
               queued: [],
               statuses: {},
@@ -1711,7 +1711,7 @@ export const useStore = create<State>((set, get) => {
         set({
           messages: [...get().messages, { role: "user", content: localContent, _local: true }],
           running: true,
-          pending: "正在思考…",
+          pending: "正在思考",
           error: null,
         });
       }

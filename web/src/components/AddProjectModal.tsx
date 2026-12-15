@@ -148,7 +148,7 @@ export function AddProjectModal({ open, onClose }: { open: boolean; onClose: () 
               onClick={pickNative}
             >
               {picking ? <Loader2 size={13} className="spin" /> : <FolderOpen size={13} />}
-              <span>浏览…</span>
+              <span>浏览</span>
             </button>
           </div>
 
@@ -172,7 +172,7 @@ export function AddProjectModal({ open, onClose }: { open: boolean; onClose: () 
               {loadingDirs && browse.dirs.length === 0 && (
                 <div className="dir-empty">
                   <Loader2 size={12} className="spin text-blue-400" />
-                  <span>读取目录中…</span>
+                  <span>读取目录中</span>
                 </div>
               )}
               {!loadingDirs && browse.dirs.length === 0 && (
@@ -239,7 +239,7 @@ export function AddProjectModal({ open, onClose }: { open: boolean; onClose: () 
             disabled={!cwd.trim() || submitting}
             onClick={() => submit()}
           >
-            {submitting ? "添加中…" : "添加并新建会话"}
+            {submitting ? "添加中" : "添加并新建会话"}
           </button>
         </div>
       </div>

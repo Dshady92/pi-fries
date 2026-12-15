@@ -98,7 +98,7 @@ export function SidePanel() {
         {loading ? (
           <div className="side-empty">
             <Loader2 size={18} className="spin text-blue-400" />
-            <span>正在加载侧聊…</span>
+            <span>正在加载侧聊</span>
           </div>
         ) : !messages.length && !pending ? (
           <div className="side-empty">
@@ -215,7 +215,7 @@ function SideComposer() {
             ref={ta}
             rows={1}
             value={text}
-            placeholder={running ? "引导侧聊…" : "在侧聊里提问，或粘贴文件地址/图片…"}
+            placeholder={running ? "引导侧聊" : "在侧聊里提问，或粘贴文件地址/图片"}
             onChange={(e) => setText(e.target.value)}
             onPaste={(e) => {
               const plan = inspectClipboardPaste(e.clipboardData);

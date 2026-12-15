@@ -154,7 +154,7 @@ export function CmdPalette(props: {
         {props.loading && (
           <div className="cmd-empty">
             <Loader2 size={13} className="spin text-blue-400" />
-            <span>正在加载命令…（pi 没启动时要等 15–25 秒）</span>
+            <span>正在加载命令（pi 没启动时要等 15–25 秒）</span>
           </div>
         )}
         {props.err && <div className="cmd-empty err">加载命令失败：{props.err}</div>}

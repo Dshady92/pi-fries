@@ -234,7 +234,7 @@ export function BackendsSettingsTab() {
       {loading ? (
         <div className="py-6 text-center text-fg-3 text-[12px]">
           <Loader2 size={15} className="animate-spin inline mr-1.5" />
-          探测本机 CLI 中…
+          探测本机 CLI 中
         </div>
       ) : (
         <div className="flex flex-col gap-2">

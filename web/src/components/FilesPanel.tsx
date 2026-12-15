@@ -293,7 +293,7 @@ export function FilesPanel({ onFilePick }: { onFilePick?: () => void } = {}) {
     if (!list) {
       rows.push(
         <div key={rel + "#loading"} className="frow muted" style={{ paddingLeft: 8 + depth * 12 }}>
-          加载中…
+          加载中
         </div>
       );
       return;
@@ -491,7 +491,7 @@ export function FilesPanel({ onFilePick }: { onFilePick?: () => void } = {}) {
                     className="wt-create-input"
                     value={newWtName}
                     onChange={(e) => setNewWtName(e.target.value)}
-                    placeholder="新任务分支名（留空自动生成）…"
+                    placeholder="新任务分支名（留空自动生成）"
                     disabled={creatingWt}
                   />
                   <select

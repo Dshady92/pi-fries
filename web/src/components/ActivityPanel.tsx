@@ -169,7 +169,7 @@ export function ActivityPanel() {
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="筛选会话 / 模型 / 工具…"
+            placeholder="筛选会话 / 模型 / 工具"
           />
         </div>
         <button

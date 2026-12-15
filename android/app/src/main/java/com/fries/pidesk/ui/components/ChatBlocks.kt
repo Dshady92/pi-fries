@@ -66,7 +66,7 @@ fun ThinkingBlock(
                 modifier = Modifier.size(15.dp),
             )
             Text(
-                if (isLive) "思考中…" else "思考过程 (${thinking.length} 字)",
+                if (isLive) "思考中" else "思考过程 (${thinking.length} 字)",
                 color = colors.fg3,
                 fontSize = 12.sp,
                 modifier = Modifier.weight(1f),
@@ -469,7 +469,7 @@ fun UiDialogsDeck(
                         OutlinedTextField(
                             value = inputVal,
                             onValueChange = { inputVal = it },
-                            placeholder = { Text(req.placeholder ?: "请输入内容…") },
+                            placeholder = { Text(req.placeholder ?: "请输入内容") },
                             minLines = if (req.method == "editor") 3 else 1,
                             maxLines = if (req.method == "editor") 6 else 2,
                             modifier = Modifier.fillMaxWidth(),

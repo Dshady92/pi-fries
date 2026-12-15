@@ -219,7 +219,7 @@ export function ModelsSettingsTab() {
           <Search size={12} className="text-fg-3 shrink-0" />
           <input
             value={query}
-            placeholder={`搜索 ${selectedBackendInfo?.name || selectedBackend} 的模型或提供商…`}
+            placeholder={`搜索 ${selectedBackendInfo?.name || selectedBackend} 的模型或提供商`}
             onChange={(e) => setQuery(e.target.value)}
           />
           {query && (
@@ -270,7 +270,7 @@ export function ModelsSettingsTab() {
       {loading && models.length === 0 ? (
         <div className="mv-empty">
           <Loader2 size={15} className="animate-spin inline mr-1.5" />
-          <span>正在加载 {selectedBackendInfo?.name || selectedBackend} 的模型列表…</span>
+          <span>正在加载 {selectedBackendInfo?.name || selectedBackend} 的模型列表</span>
         </div>
       ) : err && models.length === 0 ? (
         <div className="mv-empty text-rose-400">

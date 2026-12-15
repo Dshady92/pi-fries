@@ -1,7 +1,10 @@
 import { StatusBar } from "expo-status-bar";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  AccessibilityInfo,
   ActivityIndicator,
+  Animated,
+  Easing,
   FlatList,
   KeyboardAvoidingView,
   Platform,
@@ -76,8 +79,89 @@ function projectOf(s: Session) {
   return parts[parts.length - 1] || p;
 }
 
+/* ---------------- 聊天动效 ---------------- */
+function useReduceMotion() {
+  const [reduced, setReduced] = useState(true);
+  useEffect(() => {
+    let pending = true;
+    const subscription = AccessibilityInfo.addEventListener("reduceMotionChanged", (value) => {
+      pending = false;
+      setReduced(value);
+    });
+    void AccessibilityInfo.isReduceMotionEnabled().then((value) => {
+      if (pending) setReduced(value);
+    }, () => {});
+    return () => {
+      pending = false;
+      subscription.remove();
+    };
+  }, []);
+  return reduced;
+}
+
+function GenerationStatus({ reduced }: { reduced: boolean }) {
+  const [phase] = useState(() => new Animated.Value(0));
+  useEffect(() => {
+    if (reduced) return;
+    phase.setValue(0);
+    const wave = Animated.loop(Animated.timing(phase, {
+      toValue: 1400,
+      duration: 1400,
+      easing: Easing.linear,
+      useNativeDriver: true,
+      isInteraction: false,
+    }));
+    wave.start();
+    return () => wave.stop();
+  }, [phase, reduced]);
+
+  return (
+    <View style={s.status} accessibilityLiveRegion="polite">
+      <View style={s.grid}>
+        {Array.from({ length: 9 }, (_, i) => {
+          const delay = 400 - (Math.floor(i / 3) + i % 3) * 100;
+          const inputRange = [delay, delay + 350, delay + 700];
+          const opacity = phase.interpolate({ inputRange, outputRange: [.35, 1, .35], extrapolate: "clamp" });
+          const scale = phase.interpolate({ inputRange, outputRange: [.72, 1, .72], extrapolate: "clamp" });
+          return <Animated.View key={i} style={[s.pixel, !reduced && { opacity, transform: [{ scale }] }]} />;
+        })}
+      </View>
+      <Text style={s.statusText}>正在生成</Text>
+    </View>
+  );
+}
+
+function SendButton({ ready, onSend, reduced }: { ready: boolean; onSend: () => void; reduced: boolean }) {
+  const [scale] = useState(() => new Animated.Value(ready ? 1 : .92));
+  useEffect(() => {
+    if (reduced) return;
+    const spring = Animated.spring(scale, {
+      toValue: ready ? 1 : .92,
+      damping: 16,
+      stiffness: 300,
+      useNativeDriver: true,
+    });
+    spring.start();
+    return () => spring.stop();
+  }, [ready, reduced, scale]);
+
+  return (
+    <Pressable accessibilityRole="button" disabled={!ready} onPress={onSend}>
+      {({ pressed }) => (
+        <Animated.View style={[
+          s.primary, s.send, { opacity: !ready ? .45 : pressed ? .75 : 1 },
+          !reduced && { transform: [{ scale }] },
+        ]}>
+          <Text style={s.primaryText}>发送</Text>
+        </Animated.View>
+      )}
+    </Pressable>
+  );
+}
+
 /* ---------------- 主组件 ---------------- */
 export default function App() {
+  const reduced = useReduceMotion();
   const [cfg, setCfg] = useState<Cfg | null>(null);
   const [base, setBase] = useState(DEFAULT_BASE);
   const [token, setToken] = useState("");
@@ -578,7 +662,7 @@ export default function App() {
             </View>
           );
         })}
-        {busy && <Text style={s.hint}>正在生成…</Text>}
+        {busy && <GenerationStatus reduced={reduced} />}
       </ScrollView>
 
       <View style={s.composer}>
@@ -586,13 +670,11 @@ export default function App() {
           style={s.composerInput}
           value={input}
           onChangeText={setInput}
-          placeholder="发消息…"
+          placeholder="发消息"
           placeholderTextColor="#555"
           multiline
         />
-        <Pressable style={s.primary} onPress={() => void send()} disabled={busy}>
-          <Text style={s.primaryText}>发送</Text>
-        </Pressable>
+        <SendButton ready={!busy && !!input.trim()} onSend={send} reduced={reduced} />
       </View>
     </KeyboardAvoidingView>
   );
@@ -722,6 +804,11 @@ const s = StyleSheet.create({
     fontFamily: Platform.OS === "ios" ? "Menlo" : "monospace",
     marginBottom: 6,
   },
+  status: { flexDirection: "row", alignItems: "center", gap: 8, padding: 8 },
+  statusText: { color: "#a1a9b8", fontSize: 13 },
+  grid: { flexDirection: "row", flexWrap: "wrap", width: 16, gap: 2 },
+  pixel: { width: 4, height: 4, borderRadius: 1, backgroundColor: "#60a5fa" },
+  send: { margin: 0, marginLeft: 8, marginBottom: 8, minHeight: 44, justifyContent: "center" },
   composer: {
     flexDirection: "row",
     alignItems: "flex-end",

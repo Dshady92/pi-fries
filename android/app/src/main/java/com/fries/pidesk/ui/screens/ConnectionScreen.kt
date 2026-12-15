@@ -116,7 +116,7 @@ fun ConnectionScreen(
                     ) {
                         CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = colors.accent)
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("等待桌面端批准…", color = colors.fg, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
+                            Text("等待桌面端批准", color = colors.fg, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
                             Text("请在电脑 Fries 窗口点击「允许永久配对」", color = colors.fg2, fontSize = 12.sp)
                         }
                         TextButton(onClick = { vm.cancelPairRequest() }) {
@@ -304,7 +304,7 @@ fun ConnectionScreen(
                     if (state.pair.checking) {
                         CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = colors.onAccent)
                         Spacer(Modifier.width(8.dp))
-                        Text("正在连接…")
+                        Text("正在连接")
                     } else {
                         Icon(Icons.Outlined.Link, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
