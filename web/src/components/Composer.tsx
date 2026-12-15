@@ -6,7 +6,8 @@ import { CmdPalette, cmdQueryOf, useCommandList } from "./CmdPalette";
 import { ArrowUp, Brain, Check, ChevronDown, CornerDownRight, Cpu, GitBranchPlus, ImagePlus, Link2, Loader2, Search, Shield, SlidersHorizontal, Square, Terminal, Undo2, X } from "lucide-react";
 import { api } from "../api";
 import { formatSessionRefBlock, parseExtensionStatus, parseSessionRefs, projectKey, projectName, relTime } from "../lib/format";
-import { collectImageFiles, extractClipboardImages, MAX_ATTACH_IMAGES, type ImageAttachment } from "../lib/images";
+import { insertTextAtSelection, inspectClipboardPaste } from "../lib/clipboard";
+import { collectImageFiles, MAX_ATTACH_IMAGES, type ImageAttachment } from "../lib/images";
 import { modelVisibilityKey, useSettings } from "../settings";
 import { useStore } from "../store";
 import type { ModelInfo, SessionSummary } from "../types";
@@ -495,7 +496,7 @@ export function Composer({ ref }: { ref?: React.Ref<ComposerHandle> }) {
                     : activeToolCount > 0
                       ? "后台任务运行中，可直接发送消息继续对话…"
                       : "可随时发送新消息继续对话…"
-                  : "输入消息、@ 引用会话、/ 打开命令，或粘贴拖入图片…"
+                  : "输入消息、@ 引用会话、/ 打开命令，或粘贴文件地址/图片…"
             }
             onChange={(e) => {
               setText(e.target.value);
@@ -504,10 +505,33 @@ export function Composer({ ref }: { ref?: React.Ref<ComposerHandle> }) {
               setRefClosed(false);
             }}
             onPaste={(e) => {
-              const pasted = extractClipboardImages(e.clipboardData);
-              if (pasted.length) {
-                e.preventDefault();
-                void addImages(pasted);
+              const plan = inspectClipboardPaste(e.clipboardData);
+              if (plan.preventDefault) e.preventDefault();
+              if (plan.images.length) void addImages(plan.images);
+              if (plan.resolveFilePaths) {
+                const el = e.currentTarget;
+                const start = el.selectionStart ?? text.length;
+                const end = el.selectionEnd ?? start;
+                const originDraftKey = draftKey;
+                void plan.resolveFilePaths().then((paths) => {
+                  if (!paths.length || prevKeyRef.current !== originDraftKey) return;
+                  const inserted = paths.join("\n");
+                  let nextCaret = start + inserted.length;
+                  setText((prev) => {
+                    const res = insertTextAtSelection(prev, start, end, inserted);
+                    nextCaret = res.caret;
+                    return res.next;
+                  });
+                  setCaret(nextCaret);
+                  setPalClosed(false);
+                  setRefClosed(false);
+                  requestAnimationFrame(() => {
+                    const node = ta.current;
+                    if (!node) return;
+                    node.focus();
+                    node.setSelectionRange(nextCaret, nextCaret);
+                  });
+                });
               }
             }}
             onSelect={(e) => setCaret(e.currentTarget.selectionStart ?? 0)}

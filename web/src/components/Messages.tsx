@@ -126,6 +126,18 @@ export function MessageList({
   }, [currentCwd, messages, liveTools, canFork, forkSession, openSessionByFile]);
   const items = useMemo(() => groupRuns(messages, baseOffset), [messages, baseOffset]);
   const lastIdx = items.length - 1;
+  // 若最后一轮的助手消息已经在流式输出可见正文，隐藏「正在生成… / 正在思考…」胶囊，防止与回答重叠
+  const lastItem = lastIdx >= 0 ? items[lastIdx] : null;
+  const streamingTextVisible =
+    live &&
+    lastItem?.kind === "run" &&
+    lastItem.msgs.length > 0 &&
+    (() => {
+      const tail = lastItem.msgs[lastItem.msgs.length - 1].m;
+      return tail.role === "assistant" && !!textOf(tail.content).trim();
+    })();
+  const showPending =
+    !!pending && !(streamingTextVisible && (pending === "正在生成…" || pending === "正在思考…"));
   return (
     <div className="chat-col">
       {items.map((it, i) => {
@@ -146,7 +158,7 @@ export function MessageList({
         const isLive = live && i === lastIdx;
         return <Run key={it.key + (isLive ? "-live" : "")} msgs={it.msgs} startTs={it.startTs} ctx={ctx} live={isLive} />;
       })}
-      {pending && (
+      {showPending && (
         <div className="pending-row">
           <span className="dots">
             <i />
@@ -327,6 +339,20 @@ function Run({
         ]
       : []),
   ];
+  const hasAnyVisible = msgs.some(({ m }) => {
+    if (m.role === "toolResult") return !(m.toolCallId && ctx.callIds.has(m.toolCallId));
+    if (m.role !== "assistant") return false;
+    if (m.stopReason === "error" || !!m.errorMessage) return true;
+    return blocksOf(m.content).some(
+      (c) =>
+        (c.type === "text" && c.text?.trim()) ||
+        (c.type === "thinking" && c.thinking?.trim()) ||
+        c.type === "toolCall" ||
+        c.type === "image",
+    );
+  });
+  if (!hasAnyVisible) return null;
+
   return (
     <div className="run">
       {toolCount > 0 ? (

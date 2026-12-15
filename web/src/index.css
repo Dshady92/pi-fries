@@ -2099,6 +2099,7 @@ body {
   border: 1px solid #3b82f630;
   box-shadow: 0 4px 18px #00000044, 0 0 18px #3b82f614;
   font-size: 12px;
+  contain: layout paint;
   animation: pd-msg-in .22s var(--ease-out);
 }
 .pending-row .dots { display: inline-flex; gap: 4px; align-items: center; }

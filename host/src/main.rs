@@ -1993,6 +1993,173 @@ async fn open_local_file(Json(req): Json<OpenFileReq>) -> Response {
     }
 }
 
+/// 读取本机系统剪贴板中已复制的文件/文件夹路径列表（仅限本机回环请求）
+/// 解决浏览器/WebView 沙箱下无法直接从 ClipboardEvent 获取本地文件绝对路径的问题
+async fn read_clipboard_files(ConnectInfo(addr): ConnectInfo<SocketAddr>) -> Response {
+    if !is_loopback(&addr) {
+        return Json(json!({ "paths": [] })).into_response();
+    }
+    let res = tokio::task::spawn_blocking(move || -> Result<Vec<String>, String> {
+        #[cfg(windows)]
+        {
+            use std::ffi::c_void;
+            use std::ptr;
+            use std::time::Duration;
+
+            const CF_HDROP: u32 = 15;
+
+            #[link(name = "user32")]
+            extern "system" {
+                fn IsClipboardFormatAvailable(format: u32) -> i32;
+                fn OpenClipboard(hwnd_new_owner: *mut c_void) -> i32;
+                fn GetClipboardData(u_format: u32) -> *mut c_void;
+                fn CloseClipboard() -> i32;
+            }
+
+            #[link(name = "shell32")]
+            extern "system" {
+                fn DragQueryFileW(
+                    h_drop: *mut c_void,
+                    i_file: u32,
+                    lpsz_file: *mut u16,
+                    cch: u32,
+                ) -> u32;
+            }
+
+            struct ClipboardGuard;
+            impl Drop for ClipboardGuard {
+                fn drop(&mut self) {
+                    unsafe {
+                        CloseClipboard();
+                    }
+                }
+            }
+
+            unsafe {
+                if IsClipboardFormatAvailable(CF_HDROP) == 0 {
+                    return Ok(Vec::new());
+                }
+                let mut opened = false;
+                for _ in 0..4 {
+                    if OpenClipboard(ptr::null_mut()) != 0 {
+                        opened = true;
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                if !opened {
+                    return Ok(Vec::new());
+                }
+                let _guard = ClipboardGuard;
+                let hdrop = GetClipboardData(CF_HDROP);
+                if hdrop.is_null() {
+                    return Ok(Vec::new());
+                }
+                let count = DragQueryFileW(hdrop, 0xFFFF_FFFF, ptr::null_mut(), 0);
+                let mut paths = Vec::with_capacity(count as usize);
+                for i in 0..count {
+                    let len = DragQueryFileW(hdrop, i, ptr::null_mut(), 0);
+                    if len == 0 {
+                        continue;
+                    }
+                    let mut buf = vec![0u16; (len as usize) + 1];
+                    let copied = DragQueryFileW(hdrop, i, buf.as_mut_ptr(), len + 1);
+                    if copied > 0 {
+                        let p = String::from_utf16_lossy(&buf[..copied as usize]);
+                        if !p.is_empty() {
+                            paths.push(p);
+                        }
+                    }
+                }
+                Ok(paths)
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            // macOS：通过 osascript 读取 Finder 复制的文件 POSIX 路径
+            let script = r#"
+                use framework "AppKit"
+                set pb to current application's NSPasteboard's generalPasteboard()
+                set classes to {current application's NSURL}
+                set urls to pb's readObjectsForClasses:classes options:(missing value)
+                if urls is missing value then return ""
+                set out to {}
+                repeat with u in urls
+                    if (u's isFileURL()) as boolean then
+                        set end of out to (u's |path|()) as text
+                    end if
+                end repeat
+                set AppleScript's text item delimiters to linefeed
+                return out as text
+            "#;
+            let out = std::process::Command::new("osascript")
+                .args(["-e", script])
+                .output()
+                .map_err(|e| format!("读取剪贴板失败：{e}"))?;
+            let text = String::from_utf8_lossy(&out.stdout);
+            let paths = text
+                .lines()
+                .map(|l| l.trim().to_string())
+                .filter(|l| !l.is_empty())
+                .collect();
+            Ok(paths)
+        }
+        #[cfg(all(not(windows), not(target_os = "macos")))]
+        {
+            // Linux：尝试通过 wl-paste 或 xclip 读取 text/uri-list
+            let out = std::process::Command::new("wl-paste")
+                .args(["-t", "text/uri-list"])
+                .output()
+                .or_else(|_| {
+                    std::process::Command::new("xclip")
+                        .args(["-selection", "clipboard", "-t", "text/uri-list", "-o"])
+                        .output()
+                });
+            let Ok(out) = out else {
+                return Ok(Vec::new());
+            };
+            if !out.status.success() {
+                return Ok(Vec::new());
+            }
+            let text = String::from_utf8_lossy(&out.stdout);
+            let mut paths = Vec::new();
+            for line in text.lines() {
+                let l = line.trim();
+                if l.is_empty() || l.starts_with('#') {
+                    continue;
+                }
+                if let Some(rest) = l.strip_prefix("file://") {
+                    let raw = rest.strip_prefix("localhost").unwrap_or(rest);
+                    let bytes = raw.as_bytes();
+                    let mut out = Vec::with_capacity(bytes.len());
+                    let mut idx = 0;
+                    while idx < bytes.len() {
+                        if bytes[idx] == b'%' && idx + 2 < bytes.len() {
+                            if let Ok(s) = std::str::from_utf8(&bytes[idx + 1..idx + 3]) {
+                                if let Ok(v) = u8::from_str_radix(s, 16) {
+                                    out.push(v);
+                                    idx += 3;
+                                    continue;
+                                }
+                            }
+                        }
+                        out.push(bytes[idx]);
+                        idx += 1;
+                    }
+                    paths.push(String::from_utf8_lossy(&out).to_string());
+                }
+            }
+            Ok(paths)
+        }
+    })
+    .await;
+    match res {
+        Ok(Ok(paths)) => Json(json!({ "paths": paths })).into_response(),
+        Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e }))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
 /// 仅允许读取本地图片文件，供对话中 Markdown / 路径引用的本地截图直接内联渲染
 async fn read_media(Query(q): Query<MediaQuery>) -> Response {
     let mut raw = q.path.trim().to_string();
@@ -4545,6 +4712,7 @@ async fn main() {
         .route("/attention", get(get_attention))
         .route("/file", get(read_file))
         .route("/file/open", post(open_local_file))
+        .route("/clipboard/files", get(read_clipboard_files))
         .route("/doc-preview", get(read_doc_preview))
         .route("/media", get(read_media))
         .route("/diff", get(read_diff))

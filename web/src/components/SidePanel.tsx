@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowUp, CornerDownRight, ImagePlus, Loader2, MessagesSquare, Plus, Square, Trash2, X } from "lucide-react";
-import { collectImageFiles, extractClipboardImages, MAX_ATTACH_IMAGES, type ImageAttachment } from "../lib/images";
+import { insertTextAtSelection, inspectClipboardPaste } from "../lib/clipboard";
+import { collectImageFiles, MAX_ATTACH_IMAGES, type ImageAttachment } from "../lib/images";
 import { useStore } from "../store";
 import { useSide } from "../sidestore";
 import { MessageList } from "./Messages";
@@ -214,13 +215,32 @@ function SideComposer() {
             ref={ta}
             rows={1}
             value={text}
-            placeholder={running ? "引导侧聊…" : "在侧聊里提问或粘贴图片…"}
+            placeholder={running ? "引导侧聊…" : "在侧聊里提问，或粘贴文件地址/图片…"}
             onChange={(e) => setText(e.target.value)}
             onPaste={(e) => {
-              const pasted = extractClipboardImages(e.clipboardData);
-              if (pasted.length) {
-                e.preventDefault();
-                void addImages(pasted);
+              const plan = inspectClipboardPaste(e.clipboardData);
+              if (plan.preventDefault) e.preventDefault();
+              if (plan.images.length) void addImages(plan.images);
+              if (plan.resolveFilePaths) {
+                const el = e.currentTarget;
+                const start = el.selectionStart ?? text.length;
+                const end = el.selectionEnd ?? start;
+                void plan.resolveFilePaths().then((paths) => {
+                  if (!paths.length) return;
+                  const inserted = paths.join("\n");
+                  let nextCaret = start + inserted.length;
+                  setText((prev) => {
+                    const res = insertTextAtSelection(prev, start, end, inserted);
+                    nextCaret = res.caret;
+                    return res.next;
+                  });
+                  requestAnimationFrame(() => {
+                    const node = ta.current;
+                    if (!node) return;
+                    node.focus();
+                    node.setSelectionRange(nextCaret, nextCaret);
+                  });
+                });
               }
             }}
             onKeyDown={(e) => {

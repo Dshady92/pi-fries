@@ -1372,10 +1372,29 @@ export const useStore = create<State>((set, get) => {
               : { type: "thinking", thinking: (old?.thinking || "") + (d.delta || "") };
             nextDraft = { ...base, content };
           }
+          const hasDraftText = !!nextDraft && !!textOf(nextDraft.content).trim();
+          const hasDraftVisible =
+            hasDraftText ||
+            (!!nextDraft &&
+              blocksOf(nextDraft.content).some(
+                (b) => (b.type === "thinking" && !!b.thinking?.trim()) || b.type === "toolCall" || b.type === "image",
+              ));
+          const curStreamMsg = rt.messages[rt.streamIdx];
+          const hadVisible =
+            !!curStreamMsg &&
+            blocksOf(curStreamMsg.content).some(
+              (b) =>
+                (b.type === "text" && !!b.text?.trim()) ||
+                (b.type === "thinking" && !!b.thinking?.trim()) ||
+                b.type === "toolCall" ||
+                b.type === "image",
+            );
           let nextPending = rt.pending;
-          if (d.type === "thinking_delta") nextPending = "正在思考…";
-          else if (d.type === "text_delta" && rt.pending) nextPending = null;
-          if (d.type === "toolcall_start" && nextDraft) {
+          if (d.type === "text_delta" || hasDraftText) nextPending = null;
+          else if (d.type === "thinking_delta") nextPending = "正在思考…";
+
+          // 首次出现可见内容或 toolcall_start 时立刻同步提交，与清除 pending 在同一帧原子切换，避免 80ms 竞态导致残影/重叠
+          if ((d.type === "toolcall_start" || (!hadVisible && hasDraftVisible)) && nextDraft) {
             clearDraftTimer(f);
             const msgs = rt.messages.slice();
             msgs[rt.streamIdx] = nextDraft;

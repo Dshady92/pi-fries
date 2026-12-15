@@ -255,13 +255,17 @@ export const useSide = create<SideState>((set, get) => {
         case "message_update": {
           const m = ev.message as PiMessage | undefined;
           const d = ev.assistantMessageEvent || {};
+          const hasText = !!m && !!textOf(m.content).trim();
+          let nextPending = get().pending;
+          if (d.type === "text_delta" || hasText) nextPending = null;
+          else if (d.type === "thinking_delta") nextPending = "正在思考…";
           if (m && streamIdx >= 0 && streamIdx < get().messages.length) {
             const msgs = get().messages.slice();
             msgs[streamIdx] = m;
-            set({ messages: msgs });
+            set({ messages: msgs, pending: nextPending });
+          } else if (nextPending !== get().pending) {
+            set({ pending: nextPending });
           }
-          if (d.type === "thinking_delta") set({ pending: "正在思考…" });
-          else if (d.type === "text_delta" && get().pending) set({ pending: null });
           break;
         }
         case "message_end": {
