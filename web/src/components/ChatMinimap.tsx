@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent, type RefObject } from "react";
 import type { PiMessage } from "../types";
-import { blocksOf, stripSideChatPrefix, textOf } from "../lib/format";
+import { blocksOf, textOf, userPromptText } from "../lib/format";
 
 interface TurnItem {
   key: string;
@@ -49,7 +49,7 @@ function extractTurns(messages: PiMessage[], running: boolean, baseOffset = 0): 
           live: false,
         });
       }
-      const raw = stripSideChatPrefix(textOf(m.content)).replace(/\s+/g, " ").trim();
+      const raw = userPromptText(m.content).replace(/\s+/g, " ").trim();
       const hasImg = blocksOf(m.content).some((b) => b.type === "image");
       cur = {
         key: "u" + (baseOffset + i),

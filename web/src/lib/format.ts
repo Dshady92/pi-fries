@@ -86,6 +86,19 @@ export function stripSideChatPrefix(t: string): string {
   return t;
 }
 
+/** Pi 回传和保存的是展开后的技能正文。展示和匹配本地消息时还原命令，保留原始 content。 */
+export function userPromptText(content: PiMessage["content"]): string {
+  const text = stripSideChatPrefix(textOf(content));
+  if (text.startsWith("/skill:")) {
+    // Pi 展开前会去掉参数首尾的空白。
+    return text.replace(/^(\/skill:\S+) \s+/, "$1 ");
+  }
+  const skill = /^<skill name="([^"\s]+)" location="[^"\r\n]+">\r?\nReferences are relative to [^\r\n]+\r?\n[\s\S]*?\r?\n<\/skill>(?:\r?\n\r?\n([\s\S]*))?$/.exec(text);
+  if (!skill) return text;
+  const args = skill[2]?.trim();
+  return "/skill:" + skill[1] + (args ? " " + args : "");
+}
+
 export interface ParsedSessionRef {
   title: string;
   file: string;

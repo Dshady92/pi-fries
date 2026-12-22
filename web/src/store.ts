@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { api, ApiError, onUnauthorized, setToken } from "./api";
-import { textOf, ctxTokensOf, projectKey, projectName, stripAnsi, blocksOf } from "./lib/format";
+import { textOf, ctxTokensOf, projectKey, projectName, stripAnsi, blocksOf, userPromptText } from "./lib/format";
 import { buildUserContent, toRpcImages, type ImageAttachment } from "./lib/images";
 import { dispatchAttentionNotify } from "./lib/notify";
 import { invalidateCommandCache } from "./components/CmdPalette";
@@ -212,12 +212,12 @@ function upsertMessage(list: PiMessage[], m: PiMessage, phase: "start" | "end" =
   if (m.role === "user") {
     // pi 对同一条用户消息会推两次（message_start 和 message_end），
     // 两次都要和本地先画的那条合并，否则会多出一条重复气泡（纯图片消息按图片数量匹配）
-    const t = textOf(m.content).trim();
+    const t = userPromptText(m.content).trim();
     const imgCount = blocksOf(m.content).filter((b) => b.type === "image").length;
     for (let i = msgs.length - 1; i >= 0; i--) {
       const x = msgs[i];
       if (!x._local && !x._echo) continue;
-      const xt = textOf(x.content).trim();
+      const xt = userPromptText(x.content).trim();
       const xImgCount = blocksOf(x.content).filter((b) => b.type === "image").length;
       if (xt === t && (t !== "" || xImgCount === imgCount)) {
         msgs[i] = phase === "end" ? { ...m, _steer: x._steer } : { ...m, _steer: x._steer, _echo: true };
@@ -251,9 +251,9 @@ function flushCursorDraft(rt: SessionRuntime): SessionRuntime {
 
 function popMatchedQueued(queued: QueuedItem[], m: PiMessage): QueuedItem[] {
   if (!queued.length || m.role !== "user") return queued;
-  const t = textOf(m.content).trim();
+  const t = userPromptText(m.content).trim();
   const imgCount = blocksOf(m.content).filter((b) => b.type === "image").length;
-  const idx = queued.findIndex((q) => q.text.trim() === t && (t !== "" || q.imageCount === imgCount));
+  const idx = queued.findIndex((q) => userPromptText(q.text).trim() === t && (t !== "" || q.imageCount === imgCount));
   if (idx < 0) return queued;
   return queued.filter((_, i) => i !== idx);
 }

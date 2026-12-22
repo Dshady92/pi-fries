@@ -12,7 +12,7 @@ import {
   Loader2,
 } from "lucide-react";
 import type { ContentBlock, LiveTool, PiMessage } from "../types";
-import { blocksOf, fmtDurCN, parseSessionRefs, stripAnsi, stripSideChatPrefix, textOf, tsOf } from "../lib/format";
+import { blocksOf, fmtDurCN, parseSessionRefs, stripAnsi, textOf, tsOf, userPromptText } from "../lib/format";
 import { useStore } from "../store";
 import { Markdown } from "./Markdown";
 import { OutputFileCards } from "./OutputFileCards";
@@ -207,7 +207,7 @@ function UserMessage({
   onFork?: (absIdx: number) => void;
   onOpenRef?: (file: string) => void;
 }) {
-  const { refs, body: text } = parseSessionRefs(stripSideChatPrefix(textOf(m.content)));
+  const { refs, body: text } = parseSessionRefs(userPromptText(m.content));
   const imgs = blocksOf(m.content).filter((c) => c.type === "image") as Extract<ContentBlock, { type: "image" }>[];
   return (
     <div data-turn-key={turnKey} className={"msg-u" + (m._steer ? " steer" : "")}>

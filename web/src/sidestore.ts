@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { api } from "./api";
-import { blocksOf, stripSideChatPrefix, textOf } from "./lib/format";
+import { blocksOf, stripSideChatPrefix, textOf, userPromptText } from "./lib/format";
 import { buildUserContent, toRpcImages, type ImageAttachment } from "./lib/images";
 import { useStore } from "./store";
 import type { LiveTool, PiMessage, SessionSummary } from "./types";
@@ -75,12 +75,12 @@ export const useSide = create<SideState>((set, get) => {
     if (m.role === "user") {
       // pi 回推的是带背景前缀的全文，剥掉前缀再和本地那条合并；
       // message_start 和 message_end 各推一次，两次都要合并
-      const t = stripSideChatPrefix(textOf(m.content)).trim();
+      const t = userPromptText(m.content).trim();
       const imgCount = blocksOf(m.content).filter((b) => b.type === "image").length;
       for (let i = msgs.length - 1; i >= 0; i--) {
         const x = msgs[i];
         if (!x._local && !x._echo) continue;
-        const xt = stripSideChatPrefix(textOf(x.content)).trim();
+        const xt = userPromptText(x.content).trim();
         const xImgCount = blocksOf(x.content).filter((b) => b.type === "image").length;
         if (xt === t && (t !== "" || xImgCount === imgCount)) {
           msgs[i] = phase === "end" ? m : { ...m, _echo: true };
