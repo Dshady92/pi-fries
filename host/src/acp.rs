@@ -143,19 +143,7 @@ fn load_models_cache(backend_id: &str) -> Vec<Value> {
         .unwrap_or_default()
 }
 
-fn probe_agy_models_cli(command: &str, backend_id: &str) -> Vec<Value> {
-    let mut cmd = std::process::Command::new(command);
-    cmd.arg("models").env("NO_COLOR", "1");
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    let Ok(out) = cmd.output() else {
-        return Vec::new();
-    };
-    let text = String::from_utf8_lossy(&out.stdout);
+fn parse_agy_models_output(text: &str, backend_id: &str) -> Vec<Value> {
     let mut list = Vec::new();
     for line in text.lines() {
         let trimmed = line.trim();
@@ -181,6 +169,25 @@ fn probe_agy_models_cli(command: &str, backend_id: &str) -> Vec<Value> {
         }));
     }
     list
+}
+
+fn probe_agy_models_cli(command: &str, backend_id: &str) -> Vec<Value> {
+    let mut cmd = std::process::Command::new(command);
+    cmd.arg("models").env("NO_COLOR", "1");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let Ok(out) = cmd.output() else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    parse_agy_models_output(&text, backend_id)
 }
 
 fn acp_sessions_root() -> PathBuf {
@@ -473,6 +480,7 @@ impl StoredAcpSession {
             },
             active_ms: 0,
             context_tokens: self.context_tokens,
+            context_percent: None,
         }
     }
 }
@@ -1814,7 +1822,7 @@ impl AcpManager {
         let (model, avail) = normalize_acp_models(backend_id, res.get("models"));
         let (mode, avail_modes) = normalize_acp_modes(backend_id, res.get("modes"));
         if !avail.is_empty() {
-            *client.cached_models.lock().await = avail.clone();
+            self.update_cached_models(backend_id, &avail).await;
             save_models_cache(backend_id, &avail);
         }
         client.loaded_sessions.lock().await.insert(sid.clone(), true);
@@ -1849,6 +1857,38 @@ impl AcpManager {
         }))
     }
 
+    async fn live_cached_models(&self, backend_id: &str) -> Vec<Value> {
+        let clients: Vec<Arc<AcpClient>> = self
+            .clients
+            .lock()
+            .await
+            .values()
+            .filter(|c| c.is_alive() && c.backend_id == backend_id)
+            .cloned()
+            .collect();
+        for c in clients {
+            let m = c.cached_models.lock().await.clone();
+            if !m.is_empty() {
+                return m;
+            }
+        }
+        Vec::new()
+    }
+
+    async fn update_cached_models(&self, backend_id: &str, models: &[Value]) {
+        let clients: Vec<Arc<AcpClient>> = self
+            .clients
+            .lock()
+            .await
+            .values()
+            .filter(|c| c.is_alive() && c.backend_id == backend_id)
+            .cloned()
+            .collect();
+        for c in clients {
+            *c.cached_models.lock().await = models.to_vec();
+        }
+    }
+
     pub async fn list_models(&self, backend_id: &str, cwd: &str, refresh: bool) -> Vec<Value> {
         // Codex 升级或切换账号后，旧会话中的列表不能代表当前可用模型。
         // 有工作目录时优先读取当前进程的能力，探测失败再回退到磁盘缓存。
@@ -1866,38 +1906,33 @@ impl AcpManager {
             }
             return load_models_cache(backend_id);
         }
-        // 1) 任意同后端存活进程的内存缓存
-        {
-            let g = self.clients.lock().await;
-            for c in g.values() {
-                if c.is_alive() && c.backend_id == backend_id {
-                    let m = c.cached_models.lock().await.clone();
-                    if !m.is_empty() {
-                        return m;
-                    }
-                }
+        if !refresh {
+            // 1) 任意同后端存活进程的内存缓存
+            let live = self.live_cached_models(backend_id).await;
+            if !live.is_empty() {
+                return live;
             }
-        }
-        // 2) 全局磁盘缓存（~/.pi-desk/acp-models-<backend>.json）
-        let cached = load_models_cache(backend_id);
-        if !cached.is_empty() {
-            return cached;
-        }
-        // 3) 已保存的同后端会话里的模型列表
-        let root = acp_sessions_root().join(sanitize_dir_name(backend_id));
-        if let Ok(files) = fs::read_dir(&root) {
-            for f in files.flatten() {
-                if let Ok(raw) = fs::read_to_string(f.path()) {
-                    if let Ok(s) = serde_json::from_str::<StoredAcpSession>(&raw) {
-                        if !s.available_models.is_empty() {
-                            save_models_cache(backend_id, &s.available_models);
-                            return s.available_models;
+            // 2) 全局磁盘缓存（~/.pi-desk/acp-models-<backend>.json）
+            let cached = load_models_cache(backend_id);
+            if !cached.is_empty() {
+                return cached;
+            }
+            // 3) 已保存的同后端会话里的模型列表
+            let root = acp_sessions_root().join(sanitize_dir_name(backend_id));
+            if let Ok(files) = fs::read_dir(&root) {
+                for f in files.flatten() {
+                    if let Ok(raw) = fs::read_to_string(f.path()) {
+                        if let Ok(s) = serde_json::from_str::<StoredAcpSession>(&raw) {
+                            if !s.available_models.is_empty() {
+                                save_models_cache(backend_id, &s.available_models);
+                                return s.available_models;
+                            }
                         }
                     }
                 }
             }
         }
-        // 4) 首次冷拉取：agy 直接调 `agy models`（~2s），其余 ACP 后端通过 session/new 探测
+        // 4) 拉取最新模型列表：agy 直接调 `agy models`，其余 ACP 后端通过 session/new 探测
         if let Some(spec) = load_acp_specs().into_iter().find(|s| s.id == backend_id) {
             if backend_id == "acp:agy" || spec.command.eq_ignore_ascii_case("agy") {
                 let cmd = spec.command.clone();
@@ -1906,16 +1941,26 @@ impl AcpManager {
                     .await
                     .unwrap_or_default();
                 if !list.is_empty() {
+                    self.update_cached_models(backend_id, &list).await;
                     save_models_cache(backend_id, &list);
                     return list;
                 }
             } else if !cwd.trim().is_empty() {
                 if let Ok(client) = self.get_or_spawn(backend_id, cwd).await {
                     if let Ok(models) = client.probe_models().await {
+                        self.update_cached_models(backend_id, &models).await;
                         return models;
                     }
                 }
             }
+        }
+        // 刷新失败时回退到存活进程缓存或磁盘缓存，避免清空已有列表
+        if refresh {
+            let live = self.live_cached_models(backend_id).await;
+            if !live.is_empty() {
+                return live;
+            }
+            return load_models_cache(backend_id);
         }
         Vec::new()
     }
@@ -2757,5 +2802,18 @@ mod agy_skill_tests {
         assert_eq!(merged[1]["description"], "new desc");
         assert_eq!(merged[1]["source"], "skill");
         assert_eq!(merged[2]["name"], "custom-b");
+    }
+
+    #[test]
+    fn test_parse_agy_models_output() {
+        let sample = "gemini-4-neon-high\tGemini Neon (High)\n\ngemini-helium-high\tGemini Helium (High)\nonly-id\n";
+        let list = parse_agy_models_output(sample, "acp:agy");
+        assert_eq!(list.len(), 3);
+        assert_eq!(list[0]["id"], "gemini-4-neon-high");
+        assert_eq!(list[0]["name"], "Gemini Neon (High)");
+        assert_eq!(list[1]["id"], "gemini-helium-high");
+        assert_eq!(list[1]["name"], "Gemini Helium (High)");
+        assert_eq!(list[2]["id"], "only-id");
+        assert_eq!(list[2]["name"], "only-id");
     }
 }

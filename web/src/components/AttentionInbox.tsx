@@ -11,6 +11,7 @@ import {
   X,
 } from "lucide-react";
 import { projectName, stripAnsi } from "../lib/format";
+import { buildSubagentIndex, normSessionPath } from "../lib/subagents";
 import { useStore } from "../store";
 import { useTeamStore } from "../teamstore";
 
@@ -34,6 +35,8 @@ export function AttentionInbox({ onPick }: { onPick?: () => void }) {
 
   const [collapsed, setCollapsed] = useState(false);
 
+  const subagentFiles = useMemo(() => buildSubagentIndex(sessions).subagentFiles, [sessions]);
+
   const sessionMap = useMemo(() => {
     const m = new Map(sessions.map((s) => [lc(s.file), s]));
     return m;
@@ -49,11 +52,11 @@ export function AttentionInbox({ onPick }: { onPick?: () => void }) {
     for (const f of done) {
       if (archived.has(f)) continue;
       const s = sessionMap.get(f);
-      if (s && !s.running) list.push(s);
+      if (s && !s.running && !subagentFiles.has(normSessionPath(s.file))) list.push(s);
     }
     list.sort((a, b) => b.mtime_ms - a.mtime_ms);
     return list;
-  }, [done, archived, sessionMap]);
+  }, [done, archived, sessionMap, subagentFiles]);
 
   const urgentCount = uiReqs.length + pairReqs.length + attentionTeams.length;
   const totalCount = urgentCount + doneSessions.length;

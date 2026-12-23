@@ -22,12 +22,12 @@ export const THEME_PRESETS: ThemePreset[] = [
     name: "深空灰",
     desc: "石墨 · 天蓝",
     scheme: "dark",
-    preview: ["#111113", "#1d1d20", "#173455", "#70baff"],
+    preview: ["#111113", "#1d1d20", "#2b2b30", "#70baff"],
     vars: {
       "--color-bg": "#111113",
       "--color-surface": "#1d1d20",
       "--color-surface-2": "#28282c",
-      "--color-user-bg": "#173455",
+      "--color-user-bg": "#2b2b30",
       "--color-hover": "#ffffff10",
       "--color-fg": "#f5f5f7",
       "--color-fg-2": "#c7c7cd",
@@ -537,7 +537,7 @@ export function applySettings(s: UserSettings) {
     root.style.setProperty("--color-bg", c);
     root.style.setProperty("--color-surface", `color-mix(in srgb, ${c} 93%, ${mix})`);
     root.style.setProperty("--color-surface-2", `color-mix(in srgb, ${c} 86%, ${mix})`);
-    root.style.setProperty("--color-user-bg", `color-mix(in srgb, ${c} 84%, var(--color-accent) 16%)`);
+    root.style.setProperty("--color-user-bg", `color-mix(in srgb, ${c} 82%, ${mix})`);
   } else {
     root.style.removeProperty("--pd-stage-custom-bg");
   }

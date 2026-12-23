@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { api, ApiError, onUnauthorized, setToken } from "./api";
-import { textOf, ctxTokensOf, projectKey, projectName, stripAnsi, blocksOf, userPromptText } from "./lib/format";
+import { textOf, ctxTokensOf, ctxPercentOf, projectKey, projectName, stripAnsi, blocksOf, userPromptText } from "./lib/format";
 import { buildUserContent, toRpcImages, type ImageAttachment } from "./lib/images";
 import { dispatchAttentionNotify } from "./lib/notify";
 import { invalidateCommandCache } from "./components/CmdPalette";
@@ -142,6 +142,7 @@ interface State {
   expandGroup: (key: string) => void;
   setShowArchived: (v: boolean) => void;
   toggleArchive: (file: string) => Promise<void>;
+  archiveFiles: (files: string[], archived: boolean) => Promise<boolean>;
   renameSession: (s: SessionSummary, name: string) => Promise<boolean>;
   setSearch: (q: string) => void;
   handleEvent: (ev: PiEvent) => void;
@@ -1098,6 +1099,26 @@ export const useStore = create<State>((set, get) => {
       }
     },
 
+    async archiveFiles(files, archived) {
+      const cleaned = files.filter((f) => Boolean(f && f.trim()));
+      if (!cleaned.length) return true;
+      const prev = get().archived;
+      const next = new Set(prev);
+      for (const f of cleaned) {
+        const k = lc(f);
+        if (archived) next.add(k);
+        else next.delete(k);
+      }
+      set({ archived: next });
+      try {
+        await api("/archive", { files: cleaned, archived });
+        return true;
+      } catch (e) {
+        set({ archived: prev, error: "批量归档失败：" + (e as Error).message });
+        return false;
+      }
+    },
+
     async renameSession(s, rawName) {
       const name = rawName.trim();
       if (!name || name === (s.title || "").trim()) return false;
@@ -1417,7 +1438,14 @@ export const useStore = create<State>((set, get) => {
           let nextTodos = rt.todos;
           if (m.role === "assistant") {
             const c = ctxTokensOf(m);
-            if (c != null) nextStats = { ...(rt.stats || {}), context_tokens: c };
+            if (c != null) {
+              nextStats = { ...(rt.stats || {}), context_tokens: c, context_percent: null };
+            } else {
+              const p = ctxPercentOf(m);
+              if (p != null) {
+                nextStats = { ...(rt.stats || {}), context_tokens: null, context_percent: p };
+              }
+            }
             for (const b of blocksOf(m.content)) {
               if (b.type === "toolCall" && isTodoToolCall(b.name, b.arguments)) {
                 const ex = extractTodosFromTool(b.name, b.arguments);

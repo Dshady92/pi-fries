@@ -146,6 +146,14 @@ export function ctxTokensOf(m: unknown): number | null {
   return t > 0 ? t : null;
 }
 
+/** 部分供应商（如 kiro-subscription）仅在 usage.contextUsagePercentage 上报上下文占比（0~100） */
+export function ctxPercentOf(m: unknown): number | null {
+  const x = m as { usage?: Record<string, number>; stopReason?: string };
+  if (!x || !x.usage || x.stopReason === "aborted" || x.stopReason === "error") return null;
+  const p = x.usage.contextUsagePercentage;
+  return typeof p === "number" && Number.isFinite(p) && p >= 0 ? p : null;
+}
+
 const ANSI_RE = new RegExp(
   "[" +
     String.fromCharCode(27) +

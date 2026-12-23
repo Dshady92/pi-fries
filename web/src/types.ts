@@ -137,6 +137,8 @@ export interface SessionStats {
   active_ms?: number;
   /** 当前上下文 token（最后一条有效助手回复的 usage） */
   context_tokens?: number | null;
+  /** 部分供应商（如 kiro-subscription）直接上报的上下文占比（0~100） */
+  context_percent?: number | null;
 }
 
 /** 扩展发来的对话框请求（select / confirm / input / editor） */

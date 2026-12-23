@@ -21,6 +21,7 @@ import { FilesSplitter } from "./Resizers";
 import { AttentionInbox } from "./AttentionInbox";
 import type { SessionSummary } from "../types";
 import { displayCwd, projectKey, projectName, relTime } from "../lib/format";
+import { buildSubagentIndex, normSessionPath } from "../lib/subagents";
 
 const GROUP_TOP = 5;
 
@@ -64,6 +65,8 @@ export function Sidebar({
     if (mobile) onClose();
   };
 
+  const subagentIndex = useMemo(() => buildSubagentIndex(sessions), [sessions]);
+
   const { groups, archList } = useMemo(() => {
     const q = search.trim().toLowerCase();
     const map = new Map<string, Group>();
@@ -79,6 +82,7 @@ export function Sidebar({
     });
 
     for (const s of sessions) {
+      if (subagentIndex.subagentFiles.has(normSessionPath(s.file))) continue;
       if (q && !(s.title || "").toLowerCase().includes(q) && !projectName(s.cwd).toLowerCase().includes(q)) continue;
       if (archived.has(s.file.toLowerCase())) {
         arch.push(s);
@@ -102,7 +106,13 @@ export function Sidebar({
     gs.sort((a, b) => b.latest - a.latest);
     arch.sort((a, b) => b.mtime_ms - a.mtime_ms);
     return { groups: gs, archList: arch };
-  }, [sessions, projects, archived, search]);
+  }, [sessions, projects, archived, search, subagentIndex]);
+
+  const activeParentFile = useMemo(() => {
+    if (!current || current._draft) return "";
+    const p = subagentIndex.parentOf.get(normSessionPath(current.file));
+    return p ? normSessionPath(p.file) : "";
+  }, [current, subagentIndex]);
 
   return (
     <aside
@@ -243,9 +253,19 @@ export function Sidebar({
                       <span className="tm text-blue-400/90">草稿</span>
                     </div>
                   )}
-                  {shown.map((s) => (
-                    <SessionRow key={s.file} s={s} onPick={dismissIfMobile} />
-                  ))}
+                  {shown.map((s) => {
+                    const kids = subagentIndex.childrenByParent.get(normSessionPath(s.file));
+                    const subRunning = kids ? kids.some((k) => k.running) : false;
+                    return (
+                      <SessionRow
+                        key={s.file}
+                        s={s}
+                        activeByChild={Boolean(activeParentFile && activeParentFile === normSessionPath(s.file))}
+                        subRunning={subRunning}
+                        onPick={dismissIfMobile}
+                      />
+                    );
+                  })}
                   {g.items.length === 0 && !hasDraftHere && (
                     <button
                       type="button"
@@ -277,7 +297,13 @@ export function Sidebar({
               <span className="cnt">{archList.length}</span>
             </div>
             {archList.map((s) => (
-              <SessionRow key={s.file} s={s} archived onPick={dismissIfMobile} />
+              <SessionRow
+                key={s.file}
+                s={s}
+                archived
+                activeByChild={Boolean(activeParentFile && activeParentFile === normSessionPath(s.file))}
+                onPick={dismissIfMobile}
+              />
             ))}
           </div>
         )}
@@ -317,13 +343,17 @@ export function Sidebar({
 function SessionRow({
   s,
   archived,
+  activeByChild,
+  subRunning,
   onPick,
 }: {
   s: SessionSummary;
   archived?: boolean;
+  activeByChild?: boolean;
+  subRunning?: boolean;
   onPick?: () => void;
 }) {
-  const active = useStore((st) => !st.current?._draft && st.current?.file === s.file);
+  const active = useStore((st) => (!st.current?._draft && st.current?.file === s.file) || Boolean(activeByChild));
   const done = useStore((st) => st.done.has(s.file.toLowerCase()));
   const waitingApproval = useStore((st) => st.uiReqs.some((r) => r.file === s.file.toLowerCase()));
   const openSession = useStore((st) => st.openSession);
@@ -371,8 +401,8 @@ function SessionRow({
     >
       {waitingApproval ? (
         <i className="sdot wait" title="正在等待你确认" />
-      ) : s.running ? (
-        <i className="sdot run" />
+      ) : s.running || subRunning ? (
+        <i className="sdot run" title={s.running ? "运行中" : "子代理运行中"} />
       ) : done ? (
         <i className="sdot done" />
       ) : null}

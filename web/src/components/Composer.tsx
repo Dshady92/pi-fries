@@ -6,6 +6,7 @@ import { CmdPalette, cmdQueryOf, useCommandList } from "./CmdPalette";
 import { ArrowUp, Brain, Check, ChevronDown, CornerDownRight, Cpu, GitBranchPlus, ImagePlus, Link2, Loader2, Search, Shield, SlidersHorizontal, Square, Terminal, Undo2, X } from "lucide-react";
 import { api } from "../api";
 import { formatSessionRefBlock, parseExtensionStatus, parseSessionRefs, projectKey, projectName, relTime } from "../lib/format";
+import { buildSubagentIndex, normSessionPath } from "../lib/subagents";
 import { insertTextAtSelection, inspectClipboardPaste } from "../lib/clipboard";
 import { collectImageFiles, MAX_ATTACH_IMAGES, type ImageAttachment } from "../lib/images";
 import { modelVisibilityKey, useSettings } from "../settings";
@@ -137,8 +138,10 @@ export function Composer({ ref }: { ref?: React.Ref<ComposerHandle> }) {
     const curFile = (current.file || "").toLowerCase();
     const curProj = projectKey(current.cwd);
     const chosen = new Set(refs.map((r) => r.file.toLowerCase()));
+    const subagentFiles = buildSubagentIndex(sessions).subagentFiles;
     const list = sessions.filter((s) => {
       if (!s.file || s.file.toLowerCase() === curFile) return false;
+      if (subagentFiles.has(normSessionPath(s.file))) return false;
       if (chosen.has(s.file.toLowerCase())) return false;
       if (archived.has(s.file.toLowerCase())) return false;
       if (!refAllProj && projectKey(s.cwd) !== curProj) return false;

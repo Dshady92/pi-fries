@@ -23,8 +23,10 @@ import { useTeamStore } from "./teamstore";
 import { useSettings } from "./settings";
 import { wsUrl } from "./api";
 import { displayCwd, projectName, relTime } from "./lib/format";
+import { buildSubagentIndex, normSessionPath, partitionSubagents } from "./lib/subagents";
 import { syncDocumentBadge } from "./lib/notify";
 import { Sidebar } from "./components/Sidebar";
+import { SubagentHeaderMenu, SubagentReturnBar } from "./components/SubagentMenu";
 import { AddProjectModal } from "./components/AddProjectModal";
 import { SettingsModal } from "./components/SettingsModal";
 import { PairApprovalPopups, PairScreen } from "./components/PairScreen";
@@ -46,6 +48,8 @@ export default function App() {
   const handleEvent = useStore((s) => s.handleEvent);
   const sessions = useStore((s) => s.sessions);
   const archived = useStore((s) => s.archived);
+  const archiveFiles = useStore((s) => s.archiveFiles);
+  const toast = useStore((s) => s.toast);
   const openSession = useStore((s) => s.openSession);
   const startNewSession = useStore((s) => s.startNewSession);
   const current = useStore((s) => s.current);
@@ -137,24 +141,73 @@ export default function App() {
     [loadingOlder, historyStart, loadOlder]
   );
 
+  const subagentIndex = useMemo(() => buildSubagentIndex(sessions), [sessions]);
+  const [subagentClock, setSubagentClock] = useState(() => Date.now());
+
+  const { mainSessionForCurrent, currentSubagents, viewingParentSession } = useMemo(() => {
+    if (!current || current._draft || !current.file) {
+      return { mainSessionForCurrent: null, currentSubagents: [], viewingParentSession: null };
+    }
+    const curKey = normSessionPath(current.file);
+    const parent = subagentIndex.parentOf.get(curKey) || null;
+    if (parent) {
+      const kids = subagentIndex.childrenByParent.get(normSessionPath(parent.file)) || [];
+      return { mainSessionForCurrent: parent, currentSubagents: kids, viewingParentSession: parent };
+    }
+    const kids = subagentIndex.childrenByParent.get(curKey) || [];
+    return { mainSessionForCurrent: current, currentSubagents: kids, viewingParentSession: null };
+  }, [current, subagentIndex]);
+
+  const {
+    visible: visibleSubagents,
+    autoHidden: autoHiddenSubagents,
+    clearable: clearableSubagents,
+  } = useMemo(
+    () => partitionSubagents(currentSubagents, archived, current?.file || "", subagentClock),
+    [currentSubagents, archived, current?.file, subagentClock],
+  );
+
+  useEffect(() => {
+    if (visibleSubagents.every((s) => s.running)) return;
+    const timer = window.setInterval(() => setSubagentClock(Date.now()), 60_000);
+    return () => window.clearInterval(timer);
+  }, [visibleSubagents]);
+
+  const handleClearFinishedSubagents = useCallback(async () => {
+    if (clearableSubagents.length === 0) return;
+    const files = clearableSubagents.map((s) => s.file);
+    const curKey = normSessionPath(current?.file);
+    const clearingCurrent = Boolean(viewingParentSession && clearableSubagents.some((s) => normSessionPath(s.file) === curKey));
+    const ok = await archiveFiles(files, true);
+    if (!ok) return;
+    toast(`已清空 ${files.length} 个已结束的子代理`);
+    if (clearingCurrent && viewingParentSession) {
+      openSession(viewingParentSession);
+    }
+  }, [clearableSubagents, current?.file, viewingParentSession, archiveFiles, toast, openSession]);
+
   const recentSessions = useMemo(() => {
     return sessions
-      .filter((s) => !archived.has(s.file.toLowerCase()))
+      .filter((s) => !archived.has(s.file.toLowerCase()) && !subagentIndex.subagentFiles.has(normSessionPath(s.file)))
       .slice()
       .sort((a, b) => b.mtime_ms - a.mtime_ms)
       .slice(0, 4);
-  }, [sessions, archived]);
+  }, [sessions, archived, subagentIndex]);
 
   const launchCwd = recentSessions[0]?.cwd || projects[0];
   const attentionCount = useMemo(() => {
     const pendingTeams = teams.filter((t) => t.state === "review_pending" || t.state === "failed").length;
     let unseenDone = 0;
-    const sessSet = new Set(sessions.map((s) => s.file.toLowerCase()));
+    const sessSet = new Set(
+      sessions
+        .filter((s) => !subagentIndex.subagentFiles.has(normSessionPath(s.file)))
+        .map((s) => s.file.toLowerCase()),
+    );
     for (const f of done) {
       if (!archived.has(f) && sessSet.has(f)) unseenDone++;
     }
     return uiReqs.length + pairReqs.length + pendingTeams + unseenDone;
-  }, [uiReqs, pairReqs, teams, done, archived, sessions]);
+  }, [uiReqs, pairReqs, teams, done, archived, sessions, subagentIndex]);
 
   // 实时同步浏览器/桌面窗口标题上的未读待处理徽标，并在切回前台时自动消除当前会话的未读态
   useEffect(() => {
@@ -328,6 +381,18 @@ export default function App() {
               运行中
             </span>
           )}
+          {current && mainSessionForCurrent && visibleSubagents.length > 0 && (
+            <SubagentHeaderMenu
+              mainSession={mainSessionForCurrent}
+              subagents={visibleSubagents}
+              autoHiddenSubagents={autoHiddenSubagents}
+              clearableCount={clearableSubagents.length}
+              currentFile={current.file}
+              isViewingSubagent={Boolean(viewingParentSession)}
+              onOpenSession={openSession}
+              onClearFinished={() => void handleClearFinishedSubagents()}
+            />
+          )}
           <div className="flex-1" />
           {current && (
             <div className="flex items-center gap-1">
@@ -407,6 +472,13 @@ export default function App() {
             <Settings size={15} />
           </button>
         </header>
+        {current && viewingParentSession && (
+          <SubagentReturnBar
+            parentSession={viewingParentSession}
+            currentTitle={current.title}
+            onBack={() => openSession(viewingParentSession)}
+          />
+        )}
         <div className="flex-1 min-h-0 flex">
           <div className={"chat-stage flex-1 min-w-0 flex flex-col" + (running ? " is-running" : "")}>
             <PrismAuraCanvas />

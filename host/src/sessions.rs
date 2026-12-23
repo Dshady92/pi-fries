@@ -54,6 +54,8 @@ pub struct SessionStats {
     pub active_ms: u64,
     /// 当前上下文 token：最后一条有效助手回复的 usage（与 pi getContextUsage 同口径）；压缩后未有新回复时为 None
     pub context_tokens: Option<u64>,
+    /// 部分供应商（如 kiro-subscription）不返回 token 计数，仅返回 contextUsagePercentage（0~100）
+    pub context_percent: Option<f64>,
 }
 
 fn sessions_root() -> PathBuf {
@@ -357,6 +359,7 @@ pub fn full_stats(path: &str) -> Option<SessionStats> {
     let mut st = SessionStats::default();
     let mut baseline: Option<i64> = None;
     let mut ctx: Option<u64> = None;
+    let mut ctx_pct: Option<f64> = None;
 
     for line in text.lines() {
         if line.is_empty() {
@@ -370,6 +373,7 @@ pub fn full_stats(path: &str) -> Option<SessionStats> {
             "compaction" | "branch_summary" | "usage" => {
                 if ty == "compaction" {
                     ctx = None;
+                    ctx_pct = None;
                 }
                 add_usage(&mut st, e.get("usage"))
             }
@@ -400,6 +404,14 @@ pub fn full_stats(path: &str) -> Option<SessionStats> {
                                 }
                                 if t > 0 {
                                     ctx = Some(t);
+                                    ctx_pct = None;
+                                } else if let Some(p) = u
+                                    .get("contextUsagePercentage")
+                                    .and_then(|v| v.as_f64())
+                                    .filter(|v| v.is_finite() && *v >= 0.0)
+                                {
+                                    ctx = None;
+                                    ctx_pct = Some(p);
                                 }
                             }
                         }
@@ -433,6 +445,7 @@ pub fn full_stats(path: &str) -> Option<SessionStats> {
 
     st.tokens.total = st.tokens.input + st.tokens.output + st.tokens.cache_read + st.tokens.cache_write;
     st.context_tokens = ctx;
+    st.context_percent = ctx_pct;
     let denom = st.tokens.input + st.tokens.cache_read;
     st.cache_hit_rate = if denom > 0 {
         Some(st.tokens.cache_read as f64 / denom as f64)
@@ -522,6 +535,7 @@ struct CachedSession {
     stats: SessionStats,
     baseline: Option<i64>,
     ctx: Option<u64>,
+    ctx_pct: Option<f64>,
     model: Option<Value>,
     thinking: Option<String>,
     todos: Vec<Value>,
@@ -736,6 +750,7 @@ fn ingest_line(c: &mut CachedSession, offset: u64, raw_len: usize, line: &str) {
         "compaction" | "branch_summary" | "usage" => {
             if ty == "compaction" {
                 c.ctx = None;
+                c.ctx_pct = None;
             }
             add_usage(&mut c.stats, e.get("usage"));
         }
@@ -832,6 +847,14 @@ fn ingest_line(c: &mut CachedSession, offset: u64, raw_len: usize, line: &str) {
                             }
                             if t > 0 {
                                 c.ctx = Some(t);
+                                c.ctx_pct = None;
+                            } else if let Some(p) = u
+                                .get("contextUsagePercentage")
+                                .and_then(|v| v.as_f64())
+                                .filter(|v| v.is_finite() && *v >= 0.0)
+                            {
+                                c.ctx = None;
+                                c.ctx_pct = Some(p);
                             }
                         }
                     }
@@ -867,6 +890,7 @@ fn finalize_stats(c: &mut CachedSession) {
     c.stats.tokens.total =
         c.stats.tokens.input + c.stats.tokens.output + c.stats.tokens.cache_read + c.stats.tokens.cache_write;
     c.stats.context_tokens = c.ctx;
+    c.stats.context_percent = c.ctx_pct;
     let denom = c.stats.tokens.input + c.stats.tokens.cache_read;
     c.stats.cache_hit_rate = if denom > 0 {
         Some(c.stats.tokens.cache_read as f64 / denom as f64)
@@ -953,6 +977,7 @@ fn new_cached_session(path: &str, mtime: u64) -> CachedSession {
         stats: SessionStats::default(),
         baseline: None,
         ctx: None,
+        ctx_pct: None,
         model: None,
         thinking: None,
         todos: Vec::new(),

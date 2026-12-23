@@ -3,6 +3,7 @@ import { Check, Layers, Loader2, RefreshCw, Search, X } from "lucide-react";
 import { api } from "../api";
 import { modelVisibilityKey, useSettings } from "../settings";
 import { useStore } from "../store";
+import { useTeamStore } from "../teamstore";
 import type { BackendInfo, ModelInfo } from "../types";
 
 function fmtWin(n?: number): string {
@@ -87,8 +88,17 @@ export function ModelsSettingsTab() {
           "/models?" + new URLSearchParams({ cwd: cwdHint, backend: backendId, refresh: String(force) }),
         );
         setCache((prev) => ({ ...prev, [backendId]: res.models || [] }));
-        if (force && useStore.getState().current?.backend === backendId) {
-          useStore.setState({ models: res.models || [], modelsBackend: backendId });
+        if (force) {
+          const nextModels = res.models || [];
+          if ((useStore.getState().current?.backend || "pi") === backendId) {
+            useStore.setState({ models: nextModels, modelsBackend: backendId });
+          }
+          const teamModels = useTeamStore.getState().modelsByBackend;
+          if (backendId in teamModels) {
+            useTeamStore.setState({
+              modelsByBackend: { ...teamModels, [backendId]: nextModels },
+            });
+          }
         }
       } catch (e) {
         loadedRef.current.delete(backendId);

@@ -2987,7 +2987,10 @@ async fn list_archived(State(st): State<Arc<AppState>>) -> Response {
 
 #[derive(Deserialize)]
 struct ArchiveReq {
+    #[serde(default)]
     file: String,
+    #[serde(default)]
+    files: Vec<String>,
     #[serde(default)]
     archived: bool,
 }
@@ -2995,10 +2998,19 @@ struct ArchiveReq {
 async fn set_archive(State(st): State<Arc<AppState>>, Json(req): Json<ArchiveReq>) -> Response {
     {
         let mut set = st.archived.lock().unwrap();
-        if req.archived {
-            set.insert(req.file.clone());
+        let targets: Vec<String> = if !req.files.is_empty() {
+            req.files.into_iter().filter(|f| !f.trim().is_empty()).collect()
+        } else if !req.file.trim().is_empty() {
+            vec![req.file]
         } else {
-            set.remove(&req.file);
+            Vec::new()
+        };
+        for f in targets {
+            if req.archived {
+                set.insert(f);
+            } else {
+                set.remove(&f);
+            }
         }
         archived_save(&set);
     }
