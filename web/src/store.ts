@@ -236,6 +236,25 @@ function upsertMessage(list: PiMessage[], m: PiMessage, phase: "start" | "end" =
       msgs[i] = m;
       return msgs;
     }
+  } else if (m.role !== "user" && m.role !== "toolResult" && m.role !== "assistant") {
+    // 扩展 custom 等非流式消息同样会依次推送 message_start 和 message_end，
+    // 在 start 阶段标上 _echo，避免紧随其后的 message_end 重复追加同一张卡片
+    if (phase === "start") {
+      msgs.push({ ...m, _echo: true });
+      return msgs;
+    }
+    const t = textOf(m.content);
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      const x = msgs[i];
+      if (!x._echo || x.role !== m.role) continue;
+      if (
+        (x.customType || "") === (m.customType || "") &&
+        ((m.timestamp != null && x.timestamp === m.timestamp) || textOf(x.content) === t)
+      ) {
+        msgs[i] = m;
+        return msgs;
+      }
+    }
   }
   msgs.push(m);
   return msgs;

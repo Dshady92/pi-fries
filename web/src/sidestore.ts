@@ -95,6 +95,26 @@ export const useSide = create<SideState>((set, get) => {
         set({ messages: msgs });
         return;
       }
+    } else if (m.role !== "user" && m.role !== "toolResult" && m.role !== "assistant") {
+      // 扩展 custom 等非流式消息同样会依次推送 message_start 和 message_end，需合并去重
+      if (phase === "start") {
+        msgs.push({ ...m, _echo: true });
+        set({ messages: msgs });
+        return;
+      }
+      const t = textOf(m.content);
+      for (let i = msgs.length - 1; i >= 0; i--) {
+        const x = msgs[i];
+        if (!x._echo || x.role !== m.role) continue;
+        if (
+          (x.customType || "") === (m.customType || "") &&
+          ((m.timestamp != null && x.timestamp === m.timestamp) || textOf(x.content) === t)
+        ) {
+          msgs[i] = m;
+          set({ messages: msgs });
+          return;
+        }
+      }
     }
     msgs.push(m);
     set({ messages: msgs });
